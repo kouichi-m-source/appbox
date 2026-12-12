@@ -1,0 +1,25 @@
+# 個人データ・設定(パスやユーザー名が入る)
+config.json
+error.log
+.appbox/
+*.log
+
+# 秘密情報
+.env
+.env.*
+*.pem
+*.key
+
+# Python / ビルド
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+*.exe
+
+# エディタ・OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
