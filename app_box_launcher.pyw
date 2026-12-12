@@ -27,6 +27,7 @@ import subprocess
 import traceback
 import ctypes
 import uuid
+import shutil
 
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
@@ -323,12 +324,46 @@ if IS_WIN:
 _ICON_CACHE = {}
 
 
+IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp")
+
+
+def image_thumb(path, size=128):
+    try:
+        if os.path.getsize(path) > 40 * 1024 * 1024:
+            return None
+        im = Image.open(path)
+        im.seek(0)
+        im = ImageOps.exif_transpose(im).convert("RGBA")
+        im.thumbnail((size - 14, size - 14), LANCZOS)
+        out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        fw, fh = im.size[0] + 6, im.size[1] + 6
+        fx, fy = (size - fw) // 2, (size - fh) // 2
+        sh = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).rectangle((fx + 1, fy + 3, fx + fw + 1, fy + fh + 3), fill=(0, 0, 0, 90))
+        out = Image.alpha_composite(out, sh.filter(ImageFilter.GaussianBlur(2)))
+        ImageDraw.Draw(out).rectangle((fx, fy, fx + fw - 1, fy + fh - 1), fill=(255, 255, 255, 255))
+        out.alpha_composite(im, (fx + 3, fy + 3))
+        return out
+    except Exception:
+        return None
+
+
 def get_icon(path):
     """128pxのRGBAアイコンを返す。取得できなければ頭文字入りの代替アイコン。"""
     key = os.path.normcase(path)
+    if path.lower().endswith(IMAGE_EXTS) and os.path.isfile(path):
+        try:
+            key += "|%d" % os.path.getmtime(path)
+        except OSError:
+            pass
     if key in _ICON_CACHE:
         return _ICON_CACHE[key]
     img = None
+    if path.lower().endswith(IMAGE_EXTS) and os.path.isfile(path):
+        img = image_thumb(path)
+        if img is not None:
+            _ICON_CACHE[key] = img
+            return img
     if IS_WIN:
         try:
             img = win_icon_image(path)
@@ -1340,7 +1375,7 @@ def load_config():
             d["items"] = [str(p) for p in c.get("items", []) if isinstance(p, str)]
             cfg["containers"].append(d)
     except FileNotFoundError:
-        pass
+        cfg["first_run"] = True
     except Exception:
         log_exc("load_config")
     return cfg
@@ -1351,7 +1386,7 @@ def save_config(cfg):
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = CONFIG_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(cfg, f, ensure_ascii=False, indent=2)
+            json.dump({k: v for k, v in cfg.items() if k != "first_run"}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, CONFIG_PATH)
     except Exception:
         log_exc("save_config")
@@ -1369,6 +1404,93 @@ def launch(path, parent=None):
     except Exception as e:
         log_exc("launch: " + path)
         messagebox.showwarning(APP_NAME, "開けませんでした。\n%s\n\n%s" % (path, e), parent=parent)
+
+
+BOXES_ROOT = os.path.join(DATA_DIR, "boxes")
+
+
+def desktop_dir():
+    if IS_WIN:
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            ctypes.windll.shell32.SHGetFolderPathW(None, 0x10, None, 0, buf)   # CSIDL_DESKTOPDIRECTORY
+            if buf.value:
+                return buf.value
+        except Exception:
+            log_exc("desktop_dir")
+    return os.path.join(os.path.expanduser("~"), "Desktop")
+
+
+def box_dir(box_id):
+    return os.path.join(BOXES_ROOT, box_id)
+
+
+def _norm(p):
+    return os.path.normcase(os.path.abspath(p))
+
+
+def is_under(path, root):
+    a, b = _norm(path), _norm(root)
+    return a == b or a.startswith(b.rstrip("\\/") + os.sep)
+
+
+def must_not_move(path):
+    """移動すると壊れる/危ない場所(システム・インストール先・ユーザーフォルダ自体など)。"""
+    ap = os.path.abspath(path)
+    if os.path.dirname(ap) == ap:
+        return True
+    roots = []
+    for k in ("WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"):
+        if os.environ.get(k):
+            roots.append(os.environ[k])
+    exact = [desktop_dir(), os.path.expanduser("~"), DATA_DIR, BOXES_ROOT]
+    for k in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "PUBLIC"):
+        if os.environ.get(k):
+            exact.append(os.environ[k])
+    if any(is_under(ap, r) for r in roots):
+        return True
+    if any(_norm(ap) == _norm(e) for e in exact):
+        return True
+    return False
+
+
+def unique_dest(dirpath, name):
+    base, ext = os.path.splitext(name)
+    cand = os.path.join(dirpath, name)
+    n = 2
+    while os.path.lexists(cand):
+        cand = os.path.join(dirpath, "%s (%d)%s" % (base, n, ext))
+        n += 1
+    return cand
+
+
+def move_into(src, dst_dir):
+    """src を dst_dir へ移動(コピーではない)。新しいパスを返す。"""
+    if is_under(dst_dir, src):
+        raise OSError("自分自身の中には移動できません: %s" % src)
+    os.makedirs(dst_dir, exist_ok=True)
+    dest = unique_dest(dst_dir, os.path.basename(src.rstrip("\\/")))
+    shutil.move(src, dest)
+    return dest
+
+
+def make_shortcut(target, dst_dir):
+    """Windowsのショートカット(.lnk)を作る。失敗したらNone。値は環境変数で渡す(文字列に埋め込まない)。"""
+    if not IS_WIN:
+        return None
+    try:
+        os.makedirs(dst_dir, exist_ok=True)
+        lnk = unique_dest(dst_dir, display_name(target) + ".lnk")
+        env = dict(os.environ, AB_L=lnk, AB_T=target,
+                   AB_W=target if os.path.isdir(target) else os.path.dirname(target))
+        script = ("$s=(New-Object -ComObject WScript.Shell).CreateShortcut($env:AB_L);"
+                  "$s.TargetPath=$env:AB_T;$s.WorkingDirectory=$env:AB_W;$s.Save()")
+        subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script], env=env,
+                       creationflags=0x08000000, timeout=30, check=False)
+        return lnk if os.path.exists(lnk) else None
+    except Exception:
+        log_exc("make_shortcut")
+        return None
 
 
 def reveal(path):
@@ -1398,6 +1520,8 @@ class Box:
         self.item = self.canvas.create_image(0, 0, anchor="nw")
         self.ph_n = self.ph_h = None
         self.panel = None
+        if self.sync_folder():
+            self.app.save()
         self.panel_closed_at = 0.0
         self._menu_open = False
         self._had_focus = False
@@ -1519,7 +1643,8 @@ class Box:
         m = tk.Menu(self.panel or self.win, tearoff=0)
         m.add_command(label="閉じる" if self.panel else "開く", command=self._toggle_panel)
         m.add_command(label="設定…", command=self.open_settings)
-        m.add_command(label="アプリを追加…", command=self.add_dialog)
+        m.add_command(label="ファイルを追加…", command=self.add_dialog)
+        m.add_command(label="専用フォルダを開く", command=self.open_folder)
         if self.d["style"] == "pile":
             m.add_command(label="配置をふり直す", command=self.reshuffle)
         m.add_command(label="アイコンを読み込み直す", command=self.reload_icons)
@@ -1539,43 +1664,173 @@ class Box:
             self.win.after(200, lambda: setattr(self, "_menu_open", False))
 
     # --- アプリの出し入れ
-    def add_paths(self, paths):
-        have = {os.path.normcase(p) for p in self.d["items"]}
-        added = 0
+    # --- 専用フォルダ(中身は実ファイル。出し入れは「移動」)
+    @property
+    def folder(self):
+        return box_dir(self.d["id"])
+
+    def owns(self, path):
+        return is_under(path, self.folder)
+
+    def sync_folder(self):
+        """専用フォルダの中身と items を合わせる(外で消された物は外し、手で置かれた物は足す)。"""
+        items = self.d["items"]
+        changed = False
+        keep = [p for p in items if not (self.owns(p) and not os.path.lexists(p))]
+        if len(keep) != len(items):
+            self.d["items"] = items = keep
+            changed = True
+        try:
+            have = {_norm(p) for p in items}
+            for name in sorted(os.listdir(self.folder), key=str.lower):
+                if name.startswith(".") or name.lower() in ("desktop.ini", "thumbs.db"):
+                    continue
+                full = os.path.join(self.folder, name)
+                if _norm(full) not in have:
+                    items.append(full)
+                    changed = True
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log_exc("sync_folder")
+        return changed
+
+    def open_folder(self):
+        try:
+            os.makedirs(self.folder, exist_ok=True)
+            launch(self.folder, self.win)
+        except OSError:
+            log_exc("open_folder")
+
+    def import_paths(self, paths):
+        """ドラッグ&ドロップや「追加」で来たものを、専用フォルダへ移動して入れる。"""
+        have = {_norm(p) for p in self.d["items"]}
+        todo, seen = [], set()
         for p in paths:
             p = os.path.normpath(p)
-            if os.path.normcase(p) in have:
+            if not os.path.lexists(p) or _norm(p) in have or _norm(p) in seen:
                 continue
-            self.d["items"].append(p)
-            have.add(os.path.normcase(p))
-            added += 1
-        if added:
+            seen.add(_norm(p))
+            todo.append(p)
+        if not todo:
+            return 0
+        parent = self.panel or self.win
+        exes = [p for p in todo if os.path.isfile(p) and p.lower().endswith(".exe")]
+        exe_shortcut = True
+        if exes and IS_WIN:
+            ans = messagebox.askyesnocancel(
+                APP_NAME,
+                "アプリ本体(.exe)が%d個あります。\n\n"
+                "[はい]  ショートカットを作って入れる(おすすめ。アプリは壊れません)\n"
+                "[いいえ]  本体ファイルを箱の専用フォルダへ移動する\n"
+                "[キャンセル]  何もしない" % len(exes), parent=parent)
+            if ans is None:
+                return 0
+            exe_shortcut = bool(ans)
+        new, fails, notes = [], [], 0
+        try:
+            self.win.configure(cursor="watch")
+            self.win.update_idletasks()
+        except tk.TclError:
+            pass
+        for p in todo:
+            try:
+                use_lnk = (p in exes and exe_shortcut and IS_WIN) or (must_not_move(p) and IS_WIN)
+                if use_lnk:
+                    if must_not_move(p) and p not in exes:
+                        notes += 1
+                    q = make_shortcut(p, self.folder)
+                    if not q:
+                        raise OSError("ショートカットを作れませんでした")
+                elif must_not_move(p):
+                    raise OSError("移動できない場所です")
+                else:
+                    q = move_into(p, self.folder)
+                new.append(q)
+            except Exception as e:
+                log_exc("import: " + p)
+                fails.append((p, e))
+        try:
+            self.win.configure(cursor="")
+        except tk.TclError:
+            pass
+        self.d["items"].extend(new)
+        if new:
             self.changed()
-        return added
+        if notes:
+            messagebox.showinfo(APP_NAME, "システムやインストール先にあるものは、移動せずショートカットにしました(%d個)。" % notes,
+                                parent=parent)
+        if fails:
+            messagebox.showwarning(APP_NAME, "入れられなかったもの:\n" + "\n".join(
+                "%s\n  (%s)" % (os.path.basename(p), e) for p, e in fails[:5]), parent=parent)
+        return len(new)
+
+    def add_paths(self, paths):
+        return self.import_paths(paths)
 
     def add_dialog(self, folder=False):
         if folder:
-            p = filedialog.askdirectory(title="フォルダを選ぶ", parent=self.win)
+            p = filedialog.askdirectory(title="箱に入れるフォルダを選ぶ", parent=self.win)
             paths = [p] if p else []
         else:
             paths = filedialog.askopenfilenames(
-                title="追加するアプリ・ショートカットを選ぶ", parent=self.win,
-                filetypes=[("アプリ・ショートカット", "*.exe *.lnk *.url *.bat *.cmd *.pyw *.py"),
-                           ("すべてのファイル", "*.*")])
+                title="箱に入れるファイルを選ぶ", parent=self.win,
+                filetypes=[("すべてのファイル", "*.*"),
+                           ("アプリ・ショートカット", "*.exe *.lnk *.url *.bat *.cmd *.pyw *.py")])
         if paths:
-            self.add_paths(list(paths))
+            self.import_paths(list(paths))
 
     def _on_drop(self, e):
         try:
             paths = list(self.win.tk.splitlist(e.data))
-            self.add_paths(paths)
+            # ドロップ処理の中でダイアログを出さない(落とした側のアプリを待たせない)
+            self.app.root.after(60, lambda: self.import_paths(paths))
         except Exception:
             log_exc("drop")
 
     def remove_index(self, i):
-        if 0 <= i < len(self.d["items"]):
-            del self.d["items"][i]
-            self.changed()
+        """容器から外す。専用フォルダの中身はデスクトップへ出す。"""
+        items = self.d["items"]
+        if not (0 <= i < len(items)):
+            return
+        path = items[i]
+        if self.owns(path):
+            try:
+                move_into(path, desktop_dir())
+            except Exception as e:
+                log_exc("take out: " + path)
+                messagebox.showwarning(APP_NAME, "デスクトップへ出せませんでした。\n%s\n\n%s" % (path, e),
+                                       parent=self.panel or self.win)
+                return
+        del items[i]
+        self.changed()
+
+    def release_all(self):
+        """容器の削除前: 中身をすべてデスクトップへ出す。出せなかった物の一覧を返す。"""
+        fails = []
+        for path in list(self.d["items"]):
+            if self.owns(path):
+                try:
+                    if os.path.lexists(path):
+                        move_into(path, desktop_dir())
+                except Exception as e:
+                    log_exc("release: " + path)
+                    fails.append((path, e))
+                    continue
+            self.d["items"].remove(path)
+        if not fails:
+            try:
+                for name in os.listdir(self.folder):      # 同期されていない物が残っていたら出す
+                    full = os.path.join(self.folder, name)
+                    if name.lower() not in ("desktop.ini", "thumbs.db"):
+                        move_into(full, desktop_dir())
+                os.rmdir(self.folder)
+            except FileNotFoundError:
+                pass
+            except Exception as e:
+                log_exc("release rest")
+                fails.append((self.folder, e))
+        return fails
 
     def move_index(self, i, delta):
         items = self.d["items"]
@@ -1623,6 +1878,8 @@ class Box:
             return
         if not force and time.time() - self.panel_closed_at < 0.35:
             return
+        if self.sync_folder():
+            self.app.save()
         skin, variant = self.d["skin"], self.d["theme"]
         v = get_variant(skin, variant)
         cell = self.app.cfg["cell"]
@@ -1710,7 +1967,19 @@ class Box:
             cv.create_line(ccx - 3, ccy - 3 * sx, ccx + 3, ccy + 3 * sx, fill=txt, width=2)
         self._tile_imgs = imgs
 
-        st = {"hov": None, "p": None, "ghost": None}
+        st = {"hov": None, "p": None, "ghost": None, "gwin": None}
+
+        def outside_panel(e):
+            return not (p.winfo_rootx() <= e.x_root < p.winfo_rootx() + p.winfo_width()
+                        and p.winfo_rooty() <= e.y_root < p.winfo_rooty() + p.winfo_height())
+
+        def kill_gwin():
+            if st["gwin"] is not None:
+                try:
+                    st["gwin"].destroy()
+                except tk.TclError:
+                    pass
+                st["gwin"] = None
 
         def tile_at(e):
             cx, cy = e.x - l, e.y - top0
@@ -1777,6 +2046,24 @@ class Box:
                 if not q["moved"]:
                     q["moved"] = True
                     st["ghost"] = cv.create_image(e.x, e.y, image=tile_ph[q["i"]])
+                if outside_panel(e):
+                    cv.itemconfigure(hl, state="hidden")
+                    cv.itemconfigure(st["ghost"], state="hidden")
+                    if st["gwin"] is None:
+                        g = tk.Toplevel(p)
+                        g.overrideredirect(True)
+                        try:
+                            g.attributes("-topmost", True)
+                        except tk.TclError:
+                            pass
+                        lb = tk.Label(g, image=tile_ph[q["i"]], bd=0)
+                        lb.image = tile_ph[q["i"]]
+                        lb.pack()
+                        st["gwin"] = g
+                    st["gwin"].geometry("+%d+%d" % (e.x_root - isz // 2, e.y_root - isz // 2))
+                    return
+                kill_gwin()
+                cv.itemconfigure(st["ghost"], state="normal")
                 cv.coords(st["ghost"], e.x, e.y)
                 j = tile_at(e)
                 if j is None:
@@ -1802,10 +2089,19 @@ class Box:
                     self.app.save()
             elif q["k"] == "tile":
                 if q["moved"]:
+                    kill_gwin()
                     if st["ghost"] is not None:
                         cv.delete(st["ghost"])
                         st["ghost"] = None
                     cv.itemconfigure(hl, state="hidden")
+                    if outside_panel(e):
+                        # パネルの外で離した: 別の容器の上ならそこへ、それ以外はデスクトップへ(移動)
+                        target = self.app.box_at(e.x_root, e.y_root, exclude=self)
+                        if target is not None:
+                            self.app.transfer(self, q["i"], target)
+                        else:
+                            self.remove_index(q["i"])
+                        return
                     j = tile_at(e)
                     if j is not None and j != q["i"]:
                         self.reorder(q["i"], j)
@@ -1956,7 +2252,8 @@ class Box:
         m.add_command(label="後ろへ", command=lambda: self.move_index(i, +1))
         m.add_command(label="保存場所を開く", command=lambda: reveal(path))
         m.add_separator()
-        m.add_command(label="この容器から外す", command=lambda: self.remove_index(i))
+        m.add_command(label="デスクトップへ出す" if self.owns(path) else "この容器から外す",
+                      command=lambda: self.remove_index(i))
         self._popup(m, e.x_root, e.y_root)
 
     def destroy(self):
@@ -2226,10 +2523,14 @@ class App:
         self.ui_family = next((f for f in ("Yu Gothic UI", "Meiryo UI", "Segoe UI") if f in fams), "TkDefaultFont")
         self.cfg = load_config()
         self.boxes = []
+        self.tray = None
+        self._empty = None
         for d in self.cfg["containers"]:
             self.boxes.append(Box(self, d))
-        if not self.boxes:
-            self.new_box()
+        if not self.boxes and self.cfg.get("first_run"):
+            self.new_box()          # 初回起動だけ1つ用意する。以後は0個のままにする
+        self.start_tray()
+        self._update_empty()
 
     def _cb_exc(self, et, ev, tb):
         _excepthook(et, ev, tb)
@@ -2243,18 +2544,100 @@ class App:
         b = Box(self, d)
         self.boxes.append(b)
         self.save()
+        self._update_empty()
         b.open_settings()
 
     def remove_box(self, box):
-        if not messagebox.askyesno(APP_NAME, "「%s」を削除しますか?\n(中のアプリ本体は消えません)" % box.d["name"],
-                                   parent=box.win):
+        if not messagebox.askyesno(APP_NAME, "「%s」を削除しますか?\n中に入れたものは、すべてデスクトップへ戻します。" % box.d["name"],
+                                   parent=box.panel or box.win):
+            return
+        fails = box.release_all()
+        if fails:
+            box.changed()
+            messagebox.showwarning(APP_NAME, "デスクトップへ戻せないものがあるため、削除を中止しました。\n\n" + "\n".join(
+                "%s\n  (%s)" % (os.path.basename(p), e) for p, e in fails[:5]), parent=box.panel or box.win)
             return
         self.cfg["containers"].remove(box.d)
         self.boxes.remove(box)
         box.destroy()
         self.save()
-        if not self.boxes:
-            self.new_box()
+        self._update_empty()
+
+    def box_at(self, x, y, exclude=None):
+        """画面上の座標にある(見えている)容器。開いている容器はその一覧、閉じていれば箱本体。"""
+        for b in self.boxes:
+            if b is exclude:
+                continue
+            try:
+                w = b.panel if b.panel else b.win
+                if not w.winfo_viewable():
+                    continue
+                if (w.winfo_rootx() <= x < w.winfo_rootx() + w.winfo_width()
+                        and w.winfo_rooty() <= y < w.winfo_rooty() + w.winfo_height()):
+                    return b
+            except tk.TclError:
+                continue
+        return None
+
+    def transfer(self, src, i, dst):
+        """容器から容器へ(移動)。専用フォルダの中身は実ファイルも移す。"""
+        path = src.d["items"][i]
+        newp = path
+        if src.owns(path):
+            try:
+                newp = move_into(path, dst.folder)
+            except Exception as e:
+                log_exc("transfer: " + path)
+                messagebox.showwarning(APP_NAME, "移せませんでした。\n%s\n\n%s" % (path, e), parent=src.win)
+                return
+        del src.d["items"][i]
+        if _norm(newp) not in {_norm(x) for x in dst.d["items"]}:
+            dst.d["items"].append(newp)
+        src.changed()
+        dst.changed()
+
+    # --- 容器が0個のとき・トレイ
+    def start_tray(self):
+        try:
+            import pystray
+        except Exception:
+            return
+        try:
+            im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+            d = ImageDraw.Draw(im)
+            d.rounded_rectangle((4, 4, 59, 59), radius=12, fill=(52, 70, 100, 255))
+            for k, (cx, cy) in enumerate(((20, 20), (44, 20), (20, 44), (44, 44))):
+                d.rounded_rectangle((cx - 8, cy - 8, cx + 8, cy + 8), radius=4,
+                                    fill=((120, 200, 160), (240, 190, 90), (240, 130, 130), (140, 170, 240))[k] + (255,))
+            menu = pystray.Menu(
+                pystray.MenuItem("新しい容器を作る", lambda *a: self.root.after(0, self.new_box)),
+                pystray.MenuItem("終了", lambda *a: self.root.after(0, self.quit)))
+            self.tray = pystray.Icon(APP_NAME, im, APP_NAME, menu)
+            self.tray.run_detached()
+        except Exception:
+            log_exc("tray")
+            self.tray = None
+
+    def _update_empty(self):
+        """容器が0個で、トレイも無いときだけ、操作用の小さなウィンドウを出す。"""
+        need = (not self.boxes) and self.tray is None
+        if need and self._empty is None:
+            w = tk.Toplevel(self.root)
+            w.title(APP_NAME)
+            w.resizable(False, False)
+            ttk.Label(w, text="容器がありません", padding=(24, 16, 24, 6)).pack()
+            bf = ttk.Frame(w, padding=(12, 0, 12, 14))
+            bf.pack()
+            ttk.Button(bf, text="新しい容器を作る", command=self.new_box).pack(side="left", padx=4)
+            ttk.Button(bf, text="終了", command=self.quit).pack(side="left", padx=4)
+            w.protocol("WM_DELETE_WINDOW", self.quit)
+            self._empty = w
+        elif not need and self._empty is not None:
+            try:
+                self._empty.destroy()
+            except tk.TclError:
+                pass
+            self._empty = None
 
     def refresh_all(self):
         for b in self.boxes:
@@ -2262,6 +2645,11 @@ class App:
 
     def quit(self):
         self.save()
+        if self.tray is not None:
+            try:
+                self.tray.stop()
+            except Exception:
+                pass
         self.root.destroy()
 
     def run(self):
