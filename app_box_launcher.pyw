@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -586,14 +586,29 @@ AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 
 
 def autostart_command():
+    """起動時の登録コマンド。ファイルがあるときだけ起動する(アプリを消した後に、エラーを出さず何もしないため)。"""
     if getattr(sys, "frozen", False):
-        return '"%s"' % sys.executable
+        return 'cmd /c if exist "%s" start "" "%s"' % (sys.executable, sys.executable)
     exe = sys.executable
     if exe.lower().endswith("python.exe"):
         pw = exe[:-10] + "pythonw.exe"
         if os.path.exists(pw):
             exe = pw
-    return '"%s" "%s"' % (exe, os.path.abspath(__file__))
+    sc = os.path.abspath(__file__)
+    return 'cmd /c if exist "%s" if exist "%s" start "" "%s" "%s"' % (exe, sc, exe, sc)
+
+
+def autostart_refresh():
+    """登録済みなら、いまの書式・場所に直す(古い書式からの更新、アプリを移動した後の追従)。"""
+    if not IS_WIN or not autostart_get():
+        return
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
+            if winreg.QueryValueEx(k, APP_NAME)[0] != autostart_command():
+                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_command())
+    except Exception:
+        log_exc("autostart_refresh")
 
 
 def autostart_get():
@@ -2583,13 +2598,19 @@ class Box:
                     pass
                 st["gwin"] = None
 
-        def tile_at(e):
+        gap = max(6, int(cell * 0.10))     # 各マスの縁は「背景」として扱う(クリックで閉じる等のため)
+
+        def tile_at(e, full=False):
             cx, cy = e.x - l, e.y - top0
             if cx < 0 or cy < 0:
                 return None
             c, rr = int(cx // cell), int(cy // cell)
             if c >= cols or rr >= rows:
                 return None
+            if not full:
+                ox, oy = cx - c * cell, cy - rr * cell
+                if not (gap <= ox < cell - gap and gap <= oy < cell - gap):
+                    return None
             i = rr * cols + c
             return i if i < n else None
 
@@ -2688,7 +2709,7 @@ class Box:
                 kill_gwin()
                 cv.itemconfigure(st["ghost"], state="normal")
                 cv.coords(st["ghost"], e.x, e.y)
-                j = tile_at(e)
+                j = tile_at(e, True)
                 if j is None:
                     cv.itemconfigure(hl, state="hidden")
                 else:
@@ -2732,7 +2753,7 @@ class Box:
                         else:
                             self.remove_index(q["i"])
                         return
-                    j = tile_at(e)
+                    j = tile_at(e, True)
                     if j is not None and j != q["i"]:
                         self.reorder(q["i"], j)
                 elif not self._launch_double() and tile_at(e) == q["i"]:
@@ -3265,6 +3286,7 @@ class App:
             self.boxes.append(Box(self, d))
         if not self.boxes and self.cfg.get("first_run"):
             self.new_box()          # 初回起動だけ1つ用意する。以後は0個のままにする
+        autostart_refresh()
         self.start_tray()
         self._update_empty()
         if self.cfg.get("cover_icon"):
