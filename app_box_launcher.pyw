@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.5.0"
+APP_VERSION = "0.6.0"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -929,7 +929,10 @@ SKIN_LIST = [
     ("wood", "木箱", "木目の板と釘"),
     ("tin", "缶箱", "ブリキの缶"),
     ("ice", "クリスタル", "氷・琥珀・翡翠の角ばった結晶"),
-    ("bag", "布袋", "斜め上から見た巾着袋"),
+    ("bag", "布袋", "波打つ口の巾着袋"),
+    ("chest", "宝箱", "蓋が少し開いた金属・木の箱"),
+    ("carton", "段ボール箱", "蓋を1〜4枚閉じた段ボール"),
+    ("pbag", "紙袋", "口が波状に切れた紙袋"),
 ]
 OPEN_ON = [("hover", "マウスオーバー", "乗せるだけで開く"), ("click", "ワンクリック", "1回クリックで開く"),
            ("dclick", "ダブルクリック", "素早く2回クリックで開く")]
@@ -971,7 +974,21 @@ VARIANTS = {
         "翡翠": dict(light="#c9f2dc", deep="#3fa57a", tint="#52bb8b", fog="#e4fbef",
                    text="#0d3a28", tshadow="#dcf7e9", accent="#1f7a55"),
     },
+    "chest": {
+        "赤金": dict(p0="#d83e36", p1="#961620", b0="#f4c650", b1="#e0ac32", bd="#a0701a", inner="#381014",
+                   side="#78121a", wood=False, text="#fff3dc", tshadow="#240808", accent="#f4c650"),
+        "白銀": dict(p0="#f0f3f8", p1="#9ea6b6", b0="#a8b0be", b1="#6a7282", bd="#424856", inner="#282c38",
+                   side="#828a9a", wood=False, text="#f4f6fa", tshadow="#10141c", accent="#d8e0f0"),
+        "黒灰": dict(p0="#64666f", p1="#24262e", b0="#babec8", b1="#7a7e8a", bd="#424652", inner="#121218",
+                   side="#2c2e36", wood=False, text="#eef0f4", tshadow="#000000", accent="#c0c6d2"),
+        "木(茶)": dict(p0="#b07846", p1="#704626", b0="#b0b0b8", b1="#70707c", bd="#464654", inner="#2c1a0e",
+                     side="#623e22", wood=True, text="#fbf0e0", tshadow="#1c1008", accent="#e8c488"),
+    },
+    "carton": {"ふつう": dict(text="#fff4e2", tshadow="#2a1a08", accent="#ffd890")},
+    "pbag": {"ふつう": dict(text="#fff4e2", tshadow="#2a1a08", accent="#ffd890")},
     "bag": {
+        "生成り紺": dict(cloth="#d6bf94", rope="#36426c", lining="#2e385c", text="#fbf5e6", tshadow="#0a1020",
+                      accent="#f0d9a0"),
         "生成り": dict(cloth="#d8c8a2", rope="#8a6a3c", text="#fbf5e6", tshadow="#1b1410", accent="#f0d9a0"),
         "藍": dict(cloth="#2e4a7a", rope="#e8dcc0", text="#f3ecd8", tshadow="#0a1020", accent="#b9cdf0"),
         "えんじ": dict(cloth="#8a2f3a", rope="#e8dcc0", text="#fbeee6", tshadow="#240a0e", accent="#f3b8b0"),
@@ -1012,6 +1029,15 @@ def skin_insets(skin, ref, extra=0):
     if skin == "ice":
         p = max(10, int(ref * 0.16)) + extra
         return p, p, p, p
+    if skin == "chest":
+        p = max(8, int(ref * 0.10)) + extra
+        return p, p, p, p
+    if skin == "carton":
+        p = max(8, int(ref * 0.14)) + extra
+        return p, p, p, p
+    if skin == "pbag":
+        p = max(8, int(ref * 0.14)) + extra
+        return p, max(6, int(ref * 0.08)) + extra, p, p
     m, gb, wall, rt = _bag_dims(ref)
     q = m + gb + 3 + extra
     return q, q, q, m + wall + gb + 3 + extra
@@ -1373,169 +1399,585 @@ def _premul_down(im, size):
     return im.convert("RGBa").resize(size, LANCZOS).convert("RGBA")
 
 
-def _skin_bag(W, H, ref, v, seed, fill, kind):
-    S = _BAG_SS
-    cloth, rope = hex_rgb(v["cloth"]), hex_rgb(v["rope"])
-    m, gb, wall, rt = _bag_dims(ref)
-    Wd, Hd = W * S, H * S
-    sil = Image.new("L", (Wd, Hd), 0)
-    ImageDraw.Draw(sil).rounded_rectangle((0, 0, Wd - 1, Hd - 1),
-                                          radius=int(min(min(Wd, Hd) * 0.40, ref * S * 0.55)), fill=255)
-    RO = (m * S, m * S, (W - m) * S, (H - m - wall) * S)
-    ro = min(min(RO[2] - RO[0], RO[3] - RO[1]) * 0.46, ref * S * 0.5)
-    ring_c = (RO[0] + gb * S / 2, RO[1] + gb * S / 2, RO[2] - gb * S / 2, RO[3] - gb * S / 2)
-    opening = (RO[0] + gb * S, RO[1] + gb * S, RO[2] - gb * S, RO[3] - gb * S)
-    ri = max(4 * S, ro - gb * S * 0.9)
-    omask = _rr_mask(Wd, Hd, opening, ri)
-    rmask = _rr_mask(Wd, Hd, RO, ro)
-    band = ImageChops.subtract(rmask, omask)
+# ---- 追加スキン(宝箱・段ボール箱・紙袋)と、口のひだを作り直した布袋 ----------------------
+_K = 3   # 作画の拡大率(縮小して滑らかにする)
+KR, KR_D, KR_L = (204, 158, 102), (160, 116, 66), (224, 186, 134)      # 段ボール
+PK, PK_D, PK_L = (206, 160, 104), (150, 108, 62), (228, 192, 142)      # 紙袋
 
+
+def _l3(a, b, t):
+    return tuple(int(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+
+def _vgrad(w, h, c0, c1):
+    g = Image.linear_gradient("L").resize((max(2, w), max(2, h)), BICUBIC)
+    return Image.composite(_solid(max(2, w), max(2, h), c1), _solid(max(2, w), max(2, h), c0), g)
+
+
+def _thr(mask):
+    return mask.point(lambda x: 255 if x >= 128 else 0)
+
+
+def _union_mask(*layers):
+    out = None
+    for ly in layers:
+        if ly is None:
+            continue
+        a = _thr(ly.getchannel("A"))
+        out = a if out is None else ImageChops.lighter(out, a)
+    return out
+
+
+class _Cv:
+    """拡大して描くための小さな道具。座標は縮小後のピクセル単位で渡す。"""
+
+    def __init__(self, W, H):
+        self.W, self.H, self.k = W, H, _K
+        self.im = Image.new("RGBA", (W * _K, H * _K), (0, 0, 0, 0))
+        self.d = ImageDraw.Draw(self.im)
+
+    def _p(self, pts):
+        return [(x * self.k, y * self.k) for x, y in pts]
+
+    def _draw(self, fn, *cols):
+        """半透明の色は、下の絵とまぜて描く(ImageDrawは上書きしてしまうため)。"""
+        if any(c is not None and len(c) == 4 and c[3] < 255 for c in cols):
+            lay = Image.new("RGBA", self.im.size, (0, 0, 0, 0))
+            fn(ImageDraw.Draw(lay))
+            self.im.alpha_composite(lay)
+        else:
+            fn(self.d)
+
+    def poly(self, pts, fill, outline=None, width=1):
+        P = self._p(pts)
+
+        def go(dr):
+            dr.polygon(P, fill=fill)
+            if outline:
+                dr.line(P + [P[0]], fill=outline, width=max(1, int(width * self.k)), joint="curve")
+        self._draw(go, fill, outline)
+
+    def line(self, pts, fill, width=1):
+        P = self._p(pts)
+        self._draw(lambda dr: dr.line(P, fill=fill, width=max(1, int(width * self.k)), joint="curve"), fill)
+
+    def rect(self, box, fill=None, outline=None, width=1):
+        bx = [v * self.k for v in box]
+        self._draw(lambda dr: dr.rectangle(bx, fill=fill, outline=outline, width=max(1, int(width * self.k))), fill, outline)
+
+    def rrect(self, box, r, fill=None, outline=None, width=1):
+        bx = [v * self.k for v in box]
+        self._draw(lambda dr: dr.rounded_rectangle(bx, radius=r * self.k, fill=fill, outline=outline,
+                                                   width=max(1, int(width * self.k))), fill, outline)
+
+    def ellipse(self, box, fill=None, outline=None, width=1):
+        bx = [v * self.k for v in box]
+        self._draw(lambda dr: dr.ellipse(bx, fill=fill, outline=outline, width=max(1, int(width * self.k))), fill, outline)
+
+    def mask_poly(self, pts):
+        m = Image.new("L", self.im.size, 0)
+        ImageDraw.Draw(m).polygon(self._p(pts), fill=255)
+        return m
+
+    def mask_rrect(self, box, r):
+        m = Image.new("L", self.im.size, 0)
+        ImageDraw.Draw(m).rounded_rectangle([v * self.k for v in box], radius=r * self.k, fill=255)
+        return m
+
+    def mask_rect(self, box):
+        m = Image.new("L", self.im.size, 0)
+        ImageDraw.Draw(m).rectangle([v * self.k for v in box], fill=255)
+        return m
+
+    def gmask(self, mask, c0, c1, box):
+        """maskの形に、boxの高さで上から下へ c0→c1 の濃淡を塗る。"""
+        k = self.k
+        x0, y0, x1, y1 = [int(v * k) for v in box]
+        lay = Image.new("RGBA", self.im.size, (0, 0, 0, 0))
+        lay.paste(_vgrad(x1 - x0, y1 - y0, c0, c1), (x0, y0))
+        lay.putalpha(ImageChops.multiply(lay.getchannel("A"), mask))
+        self.im.alpha_composite(lay)
+
+    def gpoly(self, pts, c0, c1):
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        self.gmask(self.mask_poly(pts), c0, c1, (min(xs), min(ys), max(xs), max(ys) + 1))
+
+    def tint(self, mask, rgba):
+        lay = Image.new("RGBA", self.im.size, tuple(rgba[:3]) + (0,))
+        lay.putalpha(mask.point(lambda x: int(x * rgba[3] / 255.0)))
+        self.im.alpha_composite(lay)
+
+    def shadow(self, pts, alpha, blur):
+        lay = Image.new("RGBA", self.im.size, (0, 0, 0, 0))
+        ImageDraw.Draw(lay).polygon(self._p(pts), fill=(0, 0, 0, alpha))
+        self.im.alpha_composite(lay.filter(ImageFilter.GaussianBlur(blur * self.k)))
+
+    def done(self):
+        return _premul_down(self.im, (self.W, self.H))
+
+
+def _skin_dict(back, front, clip, box, acc, badge_bg, nobadge=False):
+    return dict(mask=_union_mask(back, front), back=back, fx=None, front=front, clip=clip, ring=None, ring_k=3,
+                accent=acc, badge=(acc, badge_bg), box=box, nobadge=nobadge)
+
+
+# ---------------- 宝箱 ----------------
+def _chest_colors(v):
+    T = {n: hex_rgb(v[n]) for n in ("p0", "p1", "b0", "b1", "bd", "inner", "side")}
+    T["wood"] = bool(v.get("wood"))
+    return T
+
+
+def _skin_chest(W, H, ref, v, seed, fill, kind, opt=None):
+    T = _chest_colors(v)
+    acc = hex_rgb(v["accent"])
+    if kind == "panel":
+        B = _Cv(W, H)
+        mg, t = 3, max(5, int(ref * 0.10))
+        rad = 8
+        B.gmask(B.mask_rrect((mg, mg, W - mg, H - mg), rad), T["p0"], T["p1"], (mg, mg, W - mg, H - mg))
+        ib = (mg + t, mg + t, W - mg - t, H - mg - t)
+        B.gmask(B.mask_rrect(ib, 4), _l3(T["inner"], (255, 255, 255), 0.08), _l3(T["inner"], (255, 255, 255), 0.22), ib)
+        B.rrect(ib, 4, outline=_l3(T["inner"], (0, 0, 0), 0.5) + (255,), width=2)
+        if T["wood"]:
+            for kk in (1, 2):
+                yy = ib[1] + (ib[3] - ib[1]) * kk / 3.0
+                B.line([(ib[0], yy), (ib[2], yy)], _l3(T["inner"], (0, 0, 0), 0.4) + (160,), 1)
+        hw = max(8, int(t * 1.1))
+        for fx in (0.0, 0.31, 0.69, 1.0):
+            x = mg + (W - 2 * mg) * fx
+            x0 = min(max(x - hw / 2.0, mg), W - mg - hw)
+            for y0 in (mg, H - mg - t):
+                B.rect((x0, y0, x0 + hw, y0 + t), T["b1"] + (255,), T["bd"] + (255,), 1)
+                B.ellipse((x0 + hw / 2.0 - 1.5, y0 + t / 2.0 - 1.5, x0 + hw / 2.0 + 1.5, y0 + t / 2.0 + 1.5),
+                          _l3(T["bd"], (255, 255, 255), 0.3) + (255,))
+        for fy in (0.0, 1.0):
+            y = mg + (H - 2 * mg) * fy
+            y0 = min(max(y - hw / 2.0, mg), H - mg - hw)
+            for x0 in (mg, W - mg - t):
+                B.rect((x0, y0, x0 + t, y0 + hw), T["b1"] + (255,), T["bd"] + (255,), 1)
+        back = B.done()
+        d = _skin_dict(back, None, None, None, acc, T["inner"])
+        d["mask"] = _thr(back.getchannel("A"))
+        return d
+    # 閉じた状態: 蓋は奥の辺で箱につながり、手前だけが少し持ち上がる。横から少し見た立体
+    mg = 5
+    dx, dy = int(W * 0.12), int(H * 0.05)
+    fx0, fx1 = mg, W - mg - dx
+    fy1 = H - mg
+    fy0 = mg + dy // 2 + 1
+    fh = fy1 - fy0
+    hl = int(fh * 0.34)
+    g = max(10, int(fh * 0.14))
+    yp = fy0
+    yl = yp + hl
+    ys = yl + g
+    B, F = _Cv(W, H), _Cv(W, H)
+    # 隙間の奥(前面と側面)
+    B.rect((fx0 + 2, yl - 2, fx1 - 2, ys + 2), T["inner"] + (255,))
+    B.poly([(fx1, yl), (fx1 + dx, yl - dy), (fx1 + dx, ys - dy), (fx1, ys)], _l3(T["inner"], (0, 0, 0), 0.4) + (255,))
+    clip = _thr(B.mask_rect((fx0 + 2, yl, fx1 - 2, ys)).resize((W, H), LANCZOS))
+    F.rect((fx0 + 2, yl, fx1 - 2, yl + 3), (0, 0, 0, 120))
+    # 胴: 側面 → 前面
+    F.gpoly([(fx1, ys), (fx1 + dx, ys - dy), (fx1 + dx, fy1 - dy), (fx1, fy1)],
+            _l3(T["side"], (255, 255, 255), 0.1), _l3(T["side"], (0, 0, 0), 0.25))
+    bodyf = F.mask_rrect((fx0, ys, fx1, fy1), 5)
+    F.gmask(bodyf, T["p0"], T["p1"], (fx0, ys, fx1, fy1))
+    bands = [(0.0, 0.07), (0.27, 0.34), (0.66, 0.73), (0.93, 1.0)]
+    if T["wood"]:
+        for kk in (1, 2, 3):
+            yy = ys + (fy1 - ys) * kk / 4.0
+            F.line([(fx0, yy), (fx1, yy)], _l3(T["p1"], (0, 0, 0), 0.45) + (200,), 1)
+            F.line([(fx1, yy), (fx1 + dx, yy - dy)], _l3(T["side"], (0, 0, 0), 0.45) + (200,), 1)
+        rnd = random.Random(3)
+        for _ in range(26):
+            xx, yy = rnd.uniform(fx0, fx1), rnd.uniform(ys, max(ys + 1, fy1 - 6))
+            F.line([(xx, yy), (xx + rnd.uniform(8, 26), yy + rnd.uniform(-0.6, 0.6))],
+                   _l3(T["p1"], (0, 0, 0), 0.35) + (90,), 1)
+
+    def panel_col(u):
+        vv = math.sin(math.pi * u) ** 0.7
+        return _l3(T["p1"], T["p0"], min(1, 0.15 + 0.85 * vv))
+
+    def band_col(u):
+        sn = math.sin(math.pi * u)
+        return _l3(T["b1"], T["b0"], min(1, 0.2 + 0.9 * sn)) if u < 0.55 else _l3(T["bd"], T["b1"], 0.6)
+
+    def ybase(u):
+        return yl + g * u - u * dy
+
+    N = 40
+    for kk in range(N, -1, -1):          # 蓋の面(奥→手前)
+        u = kk / float(N)
+        yc = ybase(u) - hl * math.sin(math.pi * u)
+        yb_ = min(ybase(u), yl)
+        if yc >= yb_:
+            continue
+        F.poly([(fx0 + u * dx, yc), (fx1 + u * dx, yc), (fx1 + u * dx, yb_), (fx0 + u * dx, yb_)],
+               panel_col(u) + (255,))
+
+    def Y(u):
+        return min(yl, ybase(u) - hl * math.sin(math.pi * u))
+    for a, b in bands:                    # 金具のリボン(蓋の頂上までの手前側だけが見える)
+        xa, xb = fx0 + (fx1 - fx0) * a, fx0 + (fx1 - fx0) * b
+        M = 24
+        for kk in range(M, 0, -1):
+            u0, u1 = (kk - 1) / float(N), kk / float(N)
+            F.poly([(xa + u0 * dx, Y(u0)), (xb + u0 * dx, Y(u0)), (xb + u1 * dx, Y(u1)), (xa + u1 * dx, Y(u1))],
+                   band_col((u0 + u1) / 2) + (255,))
+    pts = [(fx1 + u * dx, ybase(u) - hl * math.sin(math.pi * u)) for u in [kk / 40.0 for kk in range(41)]]
+    F.poly(pts + [(fx1 + dx, ys - dy), (fx1, yl)], T["side"] + (255,))     # 蓋の右側面(半円)
+    F.line(pts, T["b1"] + (255,), 3.0)
+    F.line([(fx1, yl), (fx1 + dx, ys - dy)], T["bd"] + (255,), 2)
+    for a, b in bands:                    # 胴の帯
+        x0, x1 = fx0 + (fx1 - fx0) * a, fx0 + (fx1 - fx0) * b
+        F.gmask(ImageChops.multiply(F.mask_rect((x0, ys, x1, fy1)), bodyf), T["b0"], T["b1"], (x0, ys, x1, fy1))
+    F.rect((fx0, yl - 3, fx1, yl), T["bd"] + (255,))
+    F.rect((fx0, ys, fx1, ys + 3), T["b1"] + (255,))
+    for yy in (ys, fy1):
+        F.line([(fx1, yy), (fx1 + dx, yy - dy)], T["bd"] + (255,), 2)
+    F.line([(fx1 + dx, ys - dy), (fx1 + dx, fy1 - dy)], T["b1"] + (255,), 3)
+    for a, b in bands:                    # 鋲
+        xc = fx0 + (fx1 - fx0) * (a + b) / 2
+        for yy in (ys + 8, fy1 - 8, yp + hl * 0.5):
+            F.ellipse((xc - 1.6, yy - 1.6, xc + 1.6, yy + 1.6), _l3(T["bd"], (255, 255, 255), 0.3) + (255,))
+    cx = (fx0 + fx1) / 2.0
+    ly = ys + 5
+    F.rrect((cx - 7, ly, cx + 7, ly + 17), 3, fill=(236, 236, 230, 255), outline=(130, 130, 140, 255))
+    F.ellipse((cx - 2.5, ly + 4, cx + 2.5, ly + 9), (60, 40, 30, 255))
+    F.poly([(cx - 1.5, ly + 8), (cx + 1.5, ly + 8), (cx + 2.5, ly + 14), (cx - 2.5, ly + 14)], (60, 40, 30, 255))
+    F.rrect((fx0, ys, fx1, fy1), 5, outline=T["bd"] + (255,), width=1)
+    if not T["wood"]:                     # 金属のつや
+        w = fx1 - fx0
+        for poly_, al in (([(fx0 + w * .10, fy1), (fx0 + w * .24, fy1), (fx0 + w * .52, ys), (fx0 + w * .38, ys)], 38),
+                          ([(fx0 + w * .28, fy1), (fx0 + w * .32, fy1), (fx0 + w * .60, ys), (fx0 + w * .56, ys)], 19)):
+            F.tint(ImageChops.multiply(F.mask_poly(poly_), bodyf), (255, 255, 255, al))
+    back, front = B.done(), F.done()
+    box = (fx0 + 4, yp + 4, fx1 - 4, fy1 - 4)
+    return _skin_dict(back, front, clip, box, acc, T["inner"])
+
+
+# ---------------- 段ボール箱 ----------------
+def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
+    acc = hex_rgb(v["accent"])
+    if kind == "panel":
+        B = _Cv(W, H)
+        p = int(max(8, int(ref * 0.14)) + 10)
+        mg, lip = max(3, int(p * 0.45)), max(3, int(p * 0.35))
+        X0, Y0, X1, Y1 = mg, mg, W - mg, H - mg
+        for poly_ in ([(X0, Y0), (X1, Y0), (X1 - 5, 2), (X0 + 5, 2)], [(X0, Y1), (X1, Y1), (X1 - 5, H - 2), (X0 + 5, H - 2)],
+                      [(X0, Y0), (X0, Y1), (2, Y1 - 5), (2, Y0 + 5)], [(X1, Y0), (X1, Y1), (W - 2, Y1 - 5), (W - 2, Y0 + 5)]):
+            B.poly(poly_, KR_L + (255,), KR_D + (255,), 1)
+        B.rrect((X0, Y0, X1, Y1), 3, fill=KR + (255,), outline=KR_D + (255,), width=1)
+        ox0, oy0, ox1, oy1 = X0 + lip, Y0 + lip, X1 - lip, Y1 - lip
+        B.gmask(B.mask_rect((ox0, oy0, ox1, oy1)), (150, 108, 62), (128, 90, 50), (ox0, oy0, ox1, oy1))
+        B.rect((ox0, oy0, ox1, oy0 + 3), (0, 0, 0, 70))
+        B.rect((ox0, oy0, ox0 + 3, oy1), (0, 0, 0, 50))
+        back = B.done()
+        d = _skin_dict(back, None, None, None, acc, (128, 90, 50))
+        d["mask"] = _thr(back.getchannel("A"))
+        return d
+    n = 2
+    if opt:
+        n = max(1, min(4, int(opt.get("carton_flaps", 2))))
+    dx, dy, mg = int(W * 0.07), int(H * 0.07), 7
+    X0, Y0, X1, Y1 = mg, mg, W - mg - dx, H - mg - dy
+    wall = 6
+    ox0, oy0, ox1, oy1 = X0 + wall, Y0 + wall, X1 - wall, Y1 - wall
+    horiz = (ox1 - ox0) >= (oy1 - oy0)
+    Sd = min(ox1 - ox0, oy1 - oy0)
+    fd = Sd / 2.0 + wall
+    order = ["L", "T", "R", "B"]
+    closed = order[:n]
+    B, F = _Cv(W, H), _Cv(W, H)
+    B.poly([(X1, Y0), (X1 + dx, Y0 + dy), (X1 + dx, Y1 + dy), (X1, Y1)], KR_D + (255,), KR_D + (255,), 1)
+    B.poly([(X0, Y1), (X1, Y1), (X1 + dx, Y1 + dy), (X0 + dx, Y1 + dy)], _l3(KR, KR_D, 0.5) + (255,), KR_D + (255,), 1)
+    outer = {"T": [(X0, Y0), (X1, Y0), (X1 - 5, 1), (X0 + 5, 1)], "L": [(X0, Y0), (X0, Y1), (1, Y1 - 5), (1, Y0 + 5)]}
+    for s in order:
+        if s not in closed and s in outer:
+            B.poly(outer[s], KR_L + (255,), KR_D + (255,), 1)
+    B.rrect((X0, Y0, X1, Y1), 2, fill=KR + (255,), outline=KR_D + (255,), width=1)
+    B.gmask(B.mask_rect((ox0, oy0, ox1, oy1)), (150, 108, 62), (128, 90, 50), (ox0, oy0, ox1, oy1))
+    clip = _thr(B.mask_rect((ox0, oy0, ox1, oy1)).resize((W, H), LANCZOS))
+    F.rect((ox0, oy0, ox1, oy0 + 3), (0, 0, 0, 70))
+    F.rect((ox0, oy0, ox0 + 3, oy1), (0, 0, 0, 50))
+    boxes = {"L": (X0, Y0, X0 + fd, Y1), "R": (X1 - fd, Y0, X1, Y1), "T": (X0, Y0, X1, Y0 + fd), "B": (X0, Y1 - fd, X1, Y1)}
+    minor = ("L", "R") if horiz else ("T", "B")
+
+    def flap(nm):
+        x0, y0, x1, y1 = boxes[nm]
+        F.shadow([(x0 + 2, y0 + 3), (x1 + 2, y0 + 3), (x1 + 2, y1 + 3), (x0 + 2, y1 + 3)], 80, 2)
+        col = (196, 152, 98) if nm in minor else (214, 170, 114)
+        F.rect((x0, y0, x1, y1), col + (255,), KR_D + (255,), 1)
+    for nm in closed:
+        if nm in minor:
+            flap(nm)
+    for nm in closed:
+        if nm not in minor:
+            flap(nm)
+    if n == 4:
+        if horiz:
+            F.rect((X0 - 2, (Y0 + Y1) / 2 - 4, X1 + 2, (Y0 + Y1) / 2 + 4), (236, 214, 150, 235), (190, 160, 90, 255), 1)
+        else:
+            F.rect(((X0 + X1) / 2 - 4, Y0 - 2, (X0 + X1) / 2 + 4, Y1 + 2), (236, 214, 150, 235), (190, 160, 90, 255), 1)
+    F.rrect((X0, Y0, X1, Y1), 2, outline=KR_D + (255,), width=1)
+    back, front = B.done(), F.done()
+    return _skin_dict(back, front, clip, (ox0 + 3, oy0 + 3, ox1 - 3, oy1 - 3), acc, (128, 90, 50))
+
+
+# ---------------- 紙袋 ----------------
+def _pb_wave(xa, xb, y, amp, ph=0.0):
+    per = max(5, int((xb - xa) / 14.0))
+    n = per * 4
+    return [(xa + (xb - xa) * i / n, y + amp * math.sin(2 * math.pi * per * i / n + ph)) for i in range(n + 1)]
+
+
+def _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, dep, amp, crease):
+    B, F = _Cv(W, H), _Cv(W, H)
+    wtop = _pb_wave(x0, x1, yt + amp, amp)
+    ym = (yt + yf) / 2.0
+    B.gpoly(wtop + [(x1, yb), (x0, yb)], PK_L, PK)                      # 外形(縁そのものが波状に切れている)
+    TL, TR = (x0, yt + amp), (x1, yt + amp)
+    BL, BR = (x0 + 0.8, yf), (x1 - 0.8, yf)
+    AL, AR = (x0 + dep, ym), (x1 - dep, ym)
+    hexa = wtop + [AR, BR, BL, AL]
+    mouth = B.mask_poly(hexa)
+    B.gmask(mouth, (146, 104, 60), (178, 134, 84), (x0, yt, x1, yf))
+    for sgn, TC, A, Bp in ((1, TL, AL, BL), (-1, TR, AR, BR)):         # 側面のマチ(くの字)
+        B.poly([TC, A, Bp, (TC[0], Bp[1])], PK_D + (110,))
+        B.poly([A, Bp, (Bp[0] + sgn * dep * 0.28, Bp[1])], PK_D + (150,))
+        B.line([TC, A, Bp], PK_D + (255,), 2)
+        B.line([A, (Bp[0] + sgn * dep * 0.28, Bp[1])], PK_D + (255,), 1)
+    wf = _pb_wave(x0, x1, yf, amp, math.pi)
+    F.gpoly(wf + [(x1, yb), (x0, yb)], (232, 196, 146), (204, 158, 102))   # 手前の壁
+    edge = _l3(PK_D, (255, 240, 210), 0.25) + (200,)
+    F.line(wf, edge, 1)
+    F.line(wtop, edge, 1)
+    for xx in (x0, x1):
+        F.line([(xx, yt + amp), (xx, yb)], PK_D + (255,), 2)
+    F.line([(x0, yb), (x1, yb)], PK_D + (255,), 2)
+    if crease:
+        F.line([(x0, yb - 10), (x1, yb - 10)], PK_D + (110,), 1)
+    return B, F, mouth
+
+
+def _skin_pbag(W, H, ref, v, seed, fill, kind, opt=None):
+    acc = hex_rgb(v["accent"])
+    amp = max(1.6, min(3.0, ref * 0.012))
+    if kind == "panel":
+        x0, x1 = ref * 0.05, W - ref * 0.05
+        yt, yb = ref * 0.03, H - ref * 0.04
+        yf = yb - ref * 0.12
+        B, F, mouth = _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, ref * 0.09, amp, False)
+        back, front = B.done(), F.done()
+        d = _skin_dict(back, front, None, None, acc, (178, 134, 84))
+        d["mask"] = _thr(ImageChops.lighter(back.getchannel("A"), front.getchannel("A")))
+        return d
+    visible = True
+    if opt is not None:
+        visible = bool(opt.get("pbag_visible", True))
+    if visible:
+        x0, x1 = W * 0.10, W * 0.90
+        yt, yb = H * 0.05, H - 5
+        yf = yt + (yb - yt) * 0.51
+        B, F, mouth = _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, W * 0.085, amp, True)
+        back, front = B.done(), F.done()
+        clip = _thr(mouth.resize((W, H), LANCZOS))
+        return _skin_dict(back, front, clip, (x0 + W * 0.08, yt + 4, x1 - W * 0.08, yf - 4), acc, (178, 134, 84))
+    # 口を折り返して閉じた、中の見えない袋
+    B, F = _Cv(W, H), _Cv(W, H)
+    x0, x1 = W * 0.12, W * 0.88
+    yb, yt = H - 5, H * 0.24
+    B.gpoly([(x0 + 3, yt), (x1 - 3, yt), (x1 + 2, yb), (x0 - 2, yb)], PK_L, PK)
+    B.poly([(x1 - 3, yt), (x1 + 2, yb), (x1 - W * 0.12, yb - 4), (x1 - W * 0.10, yt + 6)], PK_D + (90,))
+    B.line([(x0 + W * 0.10, yt + 6), (x0 + W * 0.12, yb - 4)], PK_D + (110,), 1)
+    B.line([(x0 - 1, yb - 10), (x1 + 1, yb - 10)], PK_D + (120,), 1)
+    f1 = [(x0 + 3, yt + 4), (x1 - 3, yt + 4), (x1 - 1, H * 0.10), (x0 + 1, H * 0.10)]
+    B.gpoly(f1, (232, 198, 150), (212, 168, 112))
+    B.line([(x0 + 3, yt + 4), (x1 - 3, yt + 4)], PK_D + (255,), 2)
+    B.line([(x0 + 2, H * 0.17), (x1 - 2, H * 0.17)], PK_D + (150,), 1)
+    B.line([(x0 + 1, H * 0.10), (x1 - 1, H * 0.10)], PK_D + (255,), 1)
+    B.line([(x0 + 3, yt + 4), (x0 + 1, H * 0.10)], PK_D + (255,), 1)
+    B.line([(x1 - 3, yt + 4), (x1 - 1, H * 0.10)], PK_D + (255,), 1)
+    B.line([(x0, yt), (x0 - 2, yb)], PK_D + (255,), 1)
+    B.line([(x1, yt), (x1 + 2, yb)], PK_D + (255,), 1)
+    B.line([(x0 - 2, yb), (x1 + 2, yb)], PK_D + (255,), 1)
+    back = B.done()
+    none = Image.new("L", (W, H), 0)
+    return _skin_dict(back, None, none, (x0 + 4, H * 0.30, x1 - 4, yb - 6), acc, (178, 134, 84), nobadge=True)
+
+
+# ---------------- 布袋(巾着。口の周りが波打つフリルで、ひもは布に通した破線) ----------------
+def _rr_pn(x0, y0, x1, y1, r, step=1.5):
+    """角丸四角の外周の点と外向きの法線: [(x, y, nx, ny), ...]"""
+    r = max(1.0, min(r, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+    pts = []
+
+    def arc(cx, cy, a0, a1):
+        n = max(4, int(r * abs(a1 - a0) / step))
+        for i in range(n + 1):
+            a = a0 + (a1 - a0) * i / n
+            pts.append((cx + r * math.cos(a), cy + r * math.sin(a), math.cos(a), math.sin(a)))
+
+    def line(ax, ay, bx, by, nx, ny):
+        n = max(1, int(math.hypot(bx - ax, by - ay) / step))
+        for i in range(1, n):
+            t = i / float(n)
+            pts.append((ax + (bx - ax) * t, ay + (by - ay) * t, nx, ny))
+    arc(x1 - r, y0 + r, -math.pi / 2, 0)
+    line(x1, y0 + r, x1, y1 - r, 1, 0)
+    arc(x1 - r, y1 - r, 0, math.pi / 2)
+    line(x1 - r, y1, x0 + r, y1, 0, 1)
+    arc(x0 + r, y1 - r, math.pi / 2, math.pi)
+    line(x0, y1 - r, x0, y0 + r, -1, 0)
+    arc(x0 + r, y0 + r, math.pi, 1.5 * math.pi)
+    line(x0 + r, y0, x1 - r, y0, 0, -1)
+    return pts
+
+
+def _skin_bag(W, H, ref, v, seed, fill, kind, opt=None):
+    k = _K
+    cloth, cord = hex_rgb(v["cloth"]), hex_rgb(v["rope"])
+    lining = hex_rgb(v["lining"]) if v.get("lining") else shade(cloth, 0.30)
+    m, gb, wall, rt = _bag_dims(ref)
+    Wd, Hd = W * k, H * k
+    sil = Image.new("L", (Wd, Hd), 0)
+    rad = int(min(min(Wd, Hd) * 0.40, ref * k * 0.55))
+    ImageDraw.Draw(sil).rounded_rectangle((0, 0, Wd - 1, Hd - 1), radius=rad, fill=255)
+    RO = (m, m, W - m, H - m - wall)
+    ro = min(min(RO[2] - RO[0], RO[3] - RO[1]) * 0.46, ref * 0.5)
+    # 本体(布の織り目+丸みの陰影+ひだ)
     canvas = _cloth(W, H, cloth, seed).resize((Wd, Hd), BICUBIC)
-    g = Image.linear_gradient("L").resize((Wd, Hd), BICUBIC).point(lambda x: int(max(0, x - 110) * 0.8))
+    gsh = Image.linear_gradient("L").resize((Wd, Hd), BICUBIC).point(lambda x: int(max(0, x - 110) * 0.8))
     sh = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 255))
-    sh.putalpha(g)
+    sh.putalpha(gsh)
     canvas = Image.alpha_composite(canvas, sh)
     ov = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
     od = ImageDraw.Draw(ov)
-    ybase = (H - m - wall) * S
-    for f in (0.14, 0.28, 0.42, 0.58, 0.72, 0.86):
-        x = f * Wd
-        od.line([(x, ybase - 4 * S), (x + (f - 0.5) * 0.30 * Wd * 0.35, Hd)], fill=shade(cloth, 0.55) + (70,), width=S)
-        od.line([(x + 2 * S, ybase - 4 * S), (x + 2 * S + (f - 0.5) * 0.30 * Wd * 0.35, Hd)],
-                fill=shade(cloth, 1.2) + (40,), width=S)
+    for i in range(1, 12):
+        fx = RO[0] + (RO[2] - RO[0]) * i / 12.0
+        xb = fx + (fx - W / 2.0) * 0.10
+        od.line([(fx * k, (RO[3] - 4) * k), (xb * k, (H - 1) * k)], fill=shade(cloth, 0.62) + (110,), width=int(1.6 * k))
+        od.line([((fx + 2) * k, (RO[3] - 4) * k), ((xb + 2) * k, (H - 1) * k)], fill=shade(cloth, 1.25) + (90,), width=k)
     canvas = Image.alpha_composite(canvas, ov)
-    band_tex = _cloth(W, H, shade(cloth, 1.10), seed + 2).resize((Wd, Hd), BICUBIC)
-    canvas.paste(band_tex, (0, 0), band)
+    # フリル(口のまわりの波打つ布)
+    base = _rr_pn(*RO, ro)
+    Lb = len(base)
+    lob = max(10, int(Lb / (gb * 1.55)))
+    outer = [(x + nx * gb * 0.16 * math.sin(2 * math.pi * lob * i / Lb), y + ny * gb * 0.16 * math.sin(2 * math.pi * lob * i / Lb))
+             for i, (x, y, nx, ny) in enumerate(base)]
+    opoly = [(x * k, y * k) for x, y in outer]
+    op = Image.new("L", (Wd, Hd), 0)
+    ImageDraw.Draw(op).polygon(opoly, fill=255)
+    shd = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
+    ImageDraw.Draw(shd).polygon([(x, y + 2.2 * k) for x, y in opoly], fill=shade(cloth, 0.35) + (120,))
+    canvas = Image.alpha_composite(canvas, shd.filter(ImageFilter.GaussianBlur(2 * k)))
+    band_tex = _cloth(W, H, shade(cloth, 1.12), seed + 2).resize((Wd, Hd), BICUBIC)
+    canvas.paste(band_tex, (0, 0), op)
+    gl = Image.linear_gradient("L").resize((Wd, Hd), BICUBIC)
+    hl_ = Image.new("RGBA", (Wd, Hd), (255, 250, 235, 255))
+    hl_.putalpha(ImageChops.multiply(gl.point(lambda x: int(max(0, 150 - x) * 0.45)), op))
+    canvas = Image.alpha_composite(canvas, hl_)
     ov = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
     od = ImageDraw.Draw(ov)
-    path = _rr_path(*ring_c, ro - gb * S / 2, step=max(2.0 * S, 0.035 * ref * S))
-    for i, p in enumerate(path):
-        q = path[(i + 1) % len(path)]
-        tx, ty = q[0] - p[0], q[1] - p[1]
-        nn = math.hypot(tx, ty) or 1
-        nx, ny = -ty / nn, tx / nn
-        a, b2 = (p[0] - nx * gb * S / 2, p[1] - ny * gb * S / 2), (p[0] + nx * gb * S / 2, p[1] + ny * gb * S / 2)
-        if i % 2:
-            od.line([a, b2], fill=shade(cloth, 0.55) + (75,), width=S)
-        else:
-            od.line([a, b2], fill=shade(cloth, 1.3) + (45,), width=S)
-    outer = _rr_path(*RO, ro, step=2.0 * S)
-    od.line(outer + [outer[0]], fill=shade(cloth, 0.45) + (130,), width=2 * S)
+    ip = _rr_pn(RO[0] + gb, RO[1] + gb, RO[2] - gb, RO[3] - gb, max(3, ro - gb))
+    nn = min(len(ip), Lb)
+    for i in range(0, nn, 7):                  # 口へ向かうひだ
+        xa, ya = ip[int(i * len(ip) / nn)][:2]
+        xb_, yb_ = outer[i]
+        dark = (i // 7) % 2
+        od.line([(xa * k, ya * k), (xb_ * k, yb_ * k)],
+                fill=(shade(cloth, 0.62) + (80,)) if dark else (shade(cloth, 1.3) + (110,)), width=k)
+    od.line(opoly + [opoly[0]], fill=shade(cloth, 0.45) + (255,), width=int(1.2 * k))
     canvas = Image.alpha_composite(canvas, ov)
-    inside = _cloth(W, H, shade(cloth, 0.55), seed + 4).resize((Wd, Hd), BICUBIC)
-    canvas.paste(inside, (0, 0), omask)
+    # 開口(濃い裏地)
+    omask = Image.new("L", (Wd, Hd), 0)
+    ImageDraw.Draw(omask).polygon([(x * k, y * k) for x, y, _, _ in ip], fill=255)
+    lin = _cloth(W, H, lining, seed + 4).resize((Wd, Hd), BICUBIC)
+    canvas.paste(lin, (0, 0), omask)
     vg = Image.linear_gradient("L").resize((Wd, Hd), BICUBIC).point(lambda x: int(max(0, 120 - x * 0.9)))
     vl = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 255))
     vl.putalpha(ImageChops.multiply(vg, omask))
     canvas = Image.alpha_composite(canvas, vl)
-    edge = ImageChops.invert(omask.filter(ImageFilter.GaussianBlur(3 * S))).point(lambda x: int(x * 0.5))
+    edge = ImageChops.invert(omask.filter(ImageFilter.GaussianBlur(3 * k))).point(lambda x: int(x * 0.5))
     el = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 255))
     el.putalpha(ImageChops.multiply(edge, omask))
     canvas = Image.alpha_composite(canvas, el)
-    base = _premul_down(canvas, (W, H))
-    clip = _erode(omask.resize((W, H), LANCZOS).point(lambda x: 255 if x >= 128 else 0), 5)
-
-    # 前面: ひもが口を一周し(布に通した破線)、手前で結ぶ
-    fr = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
-    fd = ImageDraw.Draw(fr)
-    cp = _rr_path(*ring_c, ro - gb * S / 2, step=max(1.6 * S, 0.02 * ref * S))
-    w0 = rt * S
-    N = len(cp)
-    cum = [0.0]
-    for i in range(1, N + 1):
-        p, q = cp[i - 1], cp[i % N]
-        cum.append(cum[-1] + math.hypot(q[0] - p[0], q[1] - p[1]))
-    vis, gap = w0 * 6.8, w0 * 2.8
-    per = vis + gap
-    state = [(cum[i] % per) < vis for i in range(N)]
-
-    def runs_of(flag):
-        out, cur = [], []
-        for i in range(N):
-            if state[i] == flag:
-                cur.append(i)
-            elif cur:
-                out.append(cur)
-                cur = []
-        if cur:
-            out.append(cur)
-        return out
-    hole_c = shade(cloth, 0.30) + (240,)
-
-    def tang(i):
-        p, q = cp[i], cp[(i + 1) % N]
-        n_ = math.hypot(q[0] - p[0], q[1] - p[1]) or 1
-        return (q[0] - p[0]) / n_, (q[1] - p[1]) / n_
-    for run in runs_of(False):
-        pts = [cp[(run[0] - 1) % N]] + [cp[i] for i in run] + [cp[(run[-1] + 1) % N]]
-        fd.line([(x, y + 0.8 * S) for x, y in pts], fill=shade(cloth, 0.50) + (70,), width=int(w0 * 0.7), joint="curve")
-        fd.line([(x - 0.3 * S, y - 0.6 * S) for x, y in pts], fill=shade(cloth, 1.35) + (60,),
-                width=max(1, int(w0 * 0.3)), joint="curve")
-    visruns = runs_of(True)
-    for run in visruns:
-        for idx, sgn in ((run[0], -1), (run[-1], 1)):
-            tx, ty = tang(idx)
-            nx, ny = -ty, tx
-            px, py = cp[idx][0] + sgn * tx * w0 * 0.45, cp[idx][1] + sgn * ty * w0 * 0.45
-            poly = []
-            for a_ in range(0, 360, 30):
-                ca, sa = math.cos(math.radians(a_)), math.sin(math.radians(a_))
-                poly.append((px + tx * ca * w0 * 0.30 + nx * sa * w0 * 0.66,
-                             py + ty * ca * w0 * 0.30 + ny * sa * w0 * 0.66))
-            fd.polygon(poly, fill=hole_c)
-            fd.arc((px - w0 * 0.7, py - w0 * 0.7, px + w0 * 0.7, py + w0 * 0.7), 200, 340,
-                   fill=shade(cloth, 1.3) + (110,), width=max(1, int(S * 0.8)))
-    for run in visruns:
-        pts = [cp[i] for i in run] + [cp[(run[-1] + 1) % N]]
+    ImageDraw.Draw(canvas).line([(x * k, y * k) for x, y, _, _ in ip + [ip[0]]], fill=shade(cloth, 0.5) + (255,), width=k)
+    ol = Image.new("L", (Wd, Hd), 0)
+    ImageDraw.Draw(ol).rounded_rectangle((0, 0, Wd - 1, Hd - 1), radius=rad, outline=255, width=int(2.0 * k))
+    dark_edge = Image.new("RGBA", (Wd, Hd), shade(cloth, 0.45) + (140,))
+    canvas.paste(dark_edge, (0, 0), ol)
+    canvas.putalpha(sil)
+    back = _premul_down(canvas, (W, H))
+    clip = _erode(_thr(omask.resize((W, H), LANCZOS)), 5)
+    # 前面: ひも(口を一周する破線)と、結び目・2本の房
+    F = _Cv(W, H)
+    cp = _rr_pn(RO[0] + gb * 0.55, RO[1] + gb * 0.55, RO[2] - gb * 0.55, RO[3] - gb * 0.55, max(3, ro - gb * 0.55), step=1.2)
+    w0 = max(2.4, rt * 1.05)
+    per, vis = w0 * 9.0, w0 * 6.0
+    runs, cur, cum = [], [], 0.0
+    for i in range(len(cp)):
+        if i:
+            cum += math.hypot(cp[i][0] - cp[i - 1][0], cp[i][1] - cp[i - 1][1])
+        if (cum % per) < vis:
+            cur.append(i)
+        elif cur:
+            runs.append(cur)
+            cur = []
+    if cur:
+        runs.append(cur)
+    for run in runs:
+        pts = [(cp[i][0], cp[i][1]) for i in run]
         if len(pts) < 2:
             continue
-        fd.line([(x, y + 1.6 * S) for x, y in pts], fill=(0, 0, 0, 95), width=int(w0 + 2 * S), joint="curve")
-        fd.line(pts, fill=shade(rope, 0.78) + (255,), width=int(w0 + S), joint="curve")
-        fd.line(pts, fill=rope + (255,), width=int(w0 * 0.82), joint="curve")
-        fd.line([(x - 0.6 * S, y - 0.9 * S) for x, y in pts], fill=shade(rope, 1.32) + (110,),
-                width=max(1, int(S * 0.9)), joint="curve")
-        for i in run[::2]:
-            tx, ty = tang(i)
-            ca, sa = math.cos(0.95), math.sin(0.95)
-            dx, dy = (tx * ca - ty * sa) * w0 * 0.46, (tx * sa + ty * ca) * w0 * 0.46
-            fd.line([(cp[i][0] - dx, cp[i][1] - dy), (cp[i][0] + dx, cp[i][1] + dy)],
-                    fill=shade(rope, 0.62) + (200,), width=max(1, int(S * 0.8)))
-    # 結び目と房(手前右)
-    tx_, ty_ = ring_c[0] + (ring_c[2] - ring_c[0]) * 0.70, ring_c[3]
-    for dx, dy, ex in ((-0.05, 0.2, -0.10), (0.04, 0.22, 0.03)):
+        F.line([(x, y + 1.4) for x, y in pts], (0, 0, 0, 80), w0 + 1.6)
+        F.line(pts, cord + (255,), w0)
+        F.line([(x - 0.5, y - 0.7) for x, y in pts], _l3(cord, (255, 255, 255), 0.3) + (150,), 1)
+    kx, ky = RO[0] + (RO[2] - RO[0]) * 0.70, RO[3] - gb * 0.45
+    for ex, ey, cx_ in ((-0.07, 0.115, -0.02), (0.05, 0.13, 0.04)):
         pts = []
-        for tt in [i / 10 for i in range(11)]:
-            pts.append((tx_ + (ex * ref * S) * tt * tt + dx * ref * S * tt * 0.4,
-                        ty_ + wall * S * 0.35 * tt + (dy * ref * S) * tt))
-        fd.line([(x, y + S) for x, y in pts], fill=(0, 0, 0, 80), width=int(w0 * 0.9))
-        fd.line(pts, fill=shade(rope, 0.85) + (255,), width=int(w0 * 0.8))
-        ex_, ey_ = pts[-1]
-        fd.ellipse((ex_ - w0 * 0.7, ey_ - w0 * 0.7, ex_ + w0 * 0.7, ey_ + w0 * 0.9), fill=rope + (255,),
-                   outline=shade(rope, 0.6) + (255,))
-    kr = w0 * 1.25
-    fd.ellipse((tx_ - kr, ty_ - kr * 0.85, tx_ + kr, ty_ + kr * 0.85), fill=shade(rope, 0.92) + (255,),
-               outline=shade(rope, 0.55) + (255,), width=S)
-    fd.arc((tx_ - kr * 0.6, ty_ - kr * 0.5, tx_ + kr * 0.6, ty_ + kr * 0.5), 200, 340,
-           fill=shade(rope, 1.3) + (200,), width=S)
-    front = _premul_down(fr, (W, H))
-    mask = sil.resize((W, H), LANCZOS).point(lambda x: 255 if x >= 128 else 0)
+        for kk in range(21):
+            t = kk / 20.0
+            pts.append((kx + ref * (cx_ * t + ex * t * t), ky + ref * ey * t * (0.7 + 0.3 * t)))
+        F.line(pts, (0, 0, 0, 70), w0 + 1.4)
+        F.line(pts, cord + (255,), w0)
+        px, py = pts[-1]
+        for kk in range(-3, 4):
+            F.line([(px, py), (px + kk * 1.4, py + 7)], cord + (255,), 1.6)
+        F.ellipse((px - 2.6, py - 2.6, px + 2.6, py + 2.6), _l3(cord, (255, 255, 255), 0.1) + (255,),
+                  _l3(cord, (0, 0, 0), 0.4) + (255,), 1)
+    F.ellipse((kx - w0 * 1.2, ky - w0, kx + w0 * 1.2, ky + w0), _l3(cord, (255, 255, 255), 0.05) + (255,),
+              _l3(cord, (0, 0, 0), 0.45) + (255,), 1)
+    front = F.done()
+    mask = _thr(sil.resize((W, H), LANCZOS))
     acc = hex_rgb(v["accent"])
-    return dict(mask=mask, back=base, fx=None, front=front, clip=clip,
-                ring=None, ring_k=3, accent=acc, badge=(acc, shade(cloth, 0.4)))
+    return dict(mask=mask, back=back, fx=None, front=front, clip=clip, ring=None, ring_k=3, accent=acc,
+                badge=(acc, shade(cloth, 0.4)))
 
 
 _SKIN_BUILDERS = {"simple": _skin_simple, "line": _skin_line, "wood": _skin_wood,
-                  "tin": _skin_tin, "ice": _skin_ice, "bag": _skin_bag}
+                  "tin": _skin_tin, "ice": _skin_ice, "bag": _skin_bag,
+                  "chest": _skin_chest, "carton": _skin_carton, "pbag": _skin_pbag}
+_OPT_SKINS = ("carton", "pbag")      # 閉じた状態に、スキン別の設定(蓋の枚数・口の見え方)が効く
 _SKIN_CACHE = {}
 
 
-def build_skin(skin, variant, W, H, ref, seed, fill, kind):
-    key = (skin, variant, W, H, ref, seed, bool(fill), kind)
+def build_skin(skin, variant, W, H, ref, seed, fill, kind, opt=None):
+    okey = ()
+    if skin in _OPT_SKINS and kind == "closed":
+        o = opt or {}
+        okey = (max(1, min(4, int(o.get("carton_flaps", 2)))), bool(o.get("pbag_visible", True)))
+    key = (skin, variant, W, H, ref, seed, bool(fill), kind, okey)
     sk = _SKIN_CACHE.get(key)
     if sk is None:
         if len(_SKIN_CACHE) > 24:
             _SKIN_CACHE.clear()
-        sk = _SKIN_BUILDERS.get(skin, _skin_simple)(W, H, ref, get_variant(skin, variant), seed, fill, kind)
+        bld = _SKIN_BUILDERS.get(skin, _skin_simple)
+        if skin in ("chest", "carton", "pbag", "bag"):
+            sk = bld(W, H, ref, get_variant(skin, variant), seed, fill, kind, opt)
+        else:
+            sk = bld(W, H, ref, get_variant(skin, variant), seed, fill, kind)
         _SKIN_CACHE[key] = sk
     return sk
 
@@ -1586,14 +2028,14 @@ def _glass_overlay(W, H, box, ref):
     return _premul_down(ov, (W, H))
 
 
-def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=get_icon, glass=False):
+def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=get_icon, glass=False, opts=None):
     """閉じた状態の画像を作る。(通常, ホバー)のRGB画像を返す。蓋はなく、中身は見えたまま。"""
     ref = min(W, H)
-    sk = build_skin(skin, variant, W, H, ref, seed, fill, "closed")
+    sk = build_skin(skin, variant, W, H, ref, seed, fill, "closed", opts)
     l, t, r, b = skin_insets(skin, ref)
     if sk.get("box"):
-        l, t = sk["box"][0], sk["box"][1]
-        r, b = W - sk["box"][2], H - sk["box"][3]
+        l, t = int(sk["box"][0]), int(sk["box"][1])
+        r, b = W - int(sk["box"][2]), H - int(sk["box"][3])
     iw, ih = max(MIN_S, W - l - r), max(MIN_S, H - t - b)
     layer = sk["back"].copy()
     content = Image.new("RGBA", (W, H), (0, 0, 0, 0))
@@ -1634,7 +2076,7 @@ def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=g
         gl = _glass_overlay(W, H, (l, t, W - r, H - b), ref)
         if gl is not None:
             layer = Image.alpha_composite(layer, gl)
-    if hidden > 0:
+    if hidden > 0 and not sk.get("nobadge"):
         d = ImageDraw.Draw(layer)
         f = get_font(11)
         txt = "+%d" % hidden
@@ -1687,6 +2129,7 @@ def new_container(index=0):
         "show_name": False,
         "close_leave": False, "close_outside": False, "close_blank": False,
         "glass": False,
+        "carton_flaps": 2, "pbag_visible": True,
         "pl_mode": "square", "pl_n": 3,
         "seed": random.randrange(1, 10 ** 6),
         "items": [],
@@ -1729,6 +2172,8 @@ def load_config():
             d["close_outside"] = bool(c.get("close_outside", old == "outside"))
             d["close_blank"] = bool(c.get("close_blank", False))
             d["glass"] = bool(c.get("glass", False))
+            d["carton_flaps"] = _clamp(c.get("carton_flaps", 2), 1, 4, 2)
+            d["pbag_visible"] = bool(c.get("pbag_visible", True))
             d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
             d["pl_n"] = _clamp(c.get("pl_n", 3), 1, 20, 3)
             d["seed"] = _clamp(c.get("seed", d["seed"]), 1, 10 ** 9, d["seed"])
@@ -2057,7 +2502,7 @@ class Box:
         W, H = self.size()
         n, h = render_closed(self.d["items"], W, H, self.d["style"], self.d["skin"], self.d["theme"],
                              self.d["seed"], bool(self.d.get("fill")),
-                             glass=bool(self.d.get("glass")))
+                             glass=bool(self.d.get("glass")), opts=self.d)
         self.ph_n = ImageTk.PhotoImage(n)
         self.ph_h = ImageTk.PhotoImage(h)
         self.canvas.config(width=W, height=H)
@@ -2916,6 +3361,8 @@ class SettingsDialog(tk.Toplevel):
         self.v_cblank = tk.BooleanVar(value=bool(d.get("close_blank")))
         self.v_size = tk.StringVar(value="")
         self.v_glass = tk.BooleanVar(value=bool(d.get("glass")))
+        self.v_flaps = tk.StringVar(value="%d枚" % d.get("carton_flaps", 2))
+        self.v_pvis = tk.BooleanVar(value=bool(d.get("pbag_visible", True)))
         self.v_auto = tk.BooleanVar(value=autostart_get())
         self.v_plmode = tk.StringVar(value=d.get("pl_mode", "square"))
         self.v_pln = tk.IntVar(value=d.get("pl_n", 3))
@@ -2956,6 +3403,11 @@ class SettingsDialog(tk.Toplevel):
         self.opt_row.pack_propagate(False)
         self.cb_fill = ttk.Checkbutton(self.opt_row, text="内側を薄く塗る", variable=self.v_fill)
         self.cb_glass = ttk.Checkbutton(self.opt_row, text="ガラスの蓋(閉じた状態に反射を重ねる)", variable=self.v_glass)
+        self.f_flaps = ttk.Frame(self.opt_row)
+        ttk.Label(self.f_flaps, text="閉じた状態で閉じている蓋").pack(side="left")
+        ttk.Combobox(self.f_flaps, textvariable=self.v_flaps, values=["1枚", "2枚", "3枚", "4枚"], state="readonly",
+                     width=5).pack(side="left", padx=4)
+        self.cb_pvis = ttk.Checkbutton(self.opt_row, text="閉じた状態でも口を開けて中を見せる", variable=self.v_pvis)
         r += 1
         fo = ttk.LabelFrame(left, text="開く合図", padding=6)
         fo.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
@@ -3036,7 +3488,7 @@ class SettingsDialog(tk.Toplevel):
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_fill, self.v_top, self.v_cell, self.v_open,
                   self.v_showname, self.v_plmode, self.v_pln, self.v_launch,
-                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_glass, self.v_auto):
+                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_glass, self.v_auto, self.v_flaps, self.v_pvis):
             v.trace_add("write", self._changed)
         self.reload_list()
         self._sync_options(d["skin"])
@@ -3075,6 +3527,12 @@ class SettingsDialog(tk.Toplevel):
         """スキンに意味のある設定だけを出す(内側を塗る=ラインだけ、ガラス蓋=木箱・缶箱だけ)。行の高さは変えない。"""
         self.cb_fill.pack_forget()
         self.cb_glass.pack_forget()
+        self.f_flaps.pack_forget()
+        self.cb_pvis.pack_forget()
+        if skin == "carton":
+            self.f_flaps.pack(side="left")
+        elif skin == "pbag":
+            self.cb_pvis.pack(side="left")
         if skin == "line":
             self.cb_fill.pack(side="left")
         elif skin in ("wood", "tin"):
@@ -3124,6 +3582,11 @@ class SettingsDialog(tk.Toplevel):
         self._sync_options(d["skin"])
         d["fill"] = bool(self.v_fill.get())
         d["glass"] = bool(self.v_glass.get())
+        try:
+            d["carton_flaps"] = max(1, min(4, int(self.v_flaps.get()[0])))
+        except (ValueError, IndexError):
+            pass
+        d["pbag_visible"] = bool(self.v_pvis.get())
         d["close_leave"] = bool(self.v_cleave.get())
         d["close_outside"] = bool(self.v_coutside.get())
         d["close_blank"] = bool(self.v_cblank.get())
