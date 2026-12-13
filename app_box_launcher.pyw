@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.6.0"
+APP_VERSION = "0.7.0"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -1017,6 +1017,9 @@ def _bag_geom(ref):
 
 def skin_insets(skin, ref, extra=0):
     """中身を置く範囲の余白(左, 上, 右, 下)。refは閉じた状態なら短辺、一覧なら1マスの大きさ。"""
+    if skin in USER_SKINS:
+        a = USER_SKINS[skin]["panel_inset"]
+        return tuple(int(ref * x) + extra for x in a)
     if skin in ("simple", "line"):
         p = max(4, int(ref * 0.05)) + extra
         return p, p, p, p
@@ -1961,6 +1964,114 @@ _SKIN_BUILDERS = {"simple": _skin_simple, "line": _skin_line, "wood": _skin_wood
                   "chest": _skin_chest, "carton": _skin_carton, "pbag": _skin_pbag}
 _OPT_SKINS = ("carton", "pbag")      # 閉じた状態に、スキン別の設定(蓋の枚数・口の見え方)が効く
 _SKIN_CACHE = {}
+
+# ---- 利用者が追加する画像スキン(skinsフォルダの中の画像だけを読む。コードは実行しない) ----
+SKINS_DIR = os.path.join(DATA_DIR, "skins")
+USER_SKINS = {}          # キー("user:フォルダ名") -> 設定
+_USER_IMG_MAX_BYTES = 12 * 1024 * 1024
+_USER_IMG_MAX_PX = 4096
+
+
+def _user_img(folder, name, mode="RGBA"):
+    """スキンのフォルダ内の決まった名前のPNGだけを読む。無い・大きすぎる・外を指すときはNone。"""
+    path = os.path.join(folder, name)
+    try:
+        real = os.path.realpath(path)
+        if not real.startswith(os.path.realpath(folder) + os.sep) or not os.path.isfile(real):
+            return None
+        if os.path.getsize(real) > _USER_IMG_MAX_BYTES:
+            log_info("スキン画像が大きすぎます(12MBまで): %s" % name)
+            return None
+        im = Image.open(real)
+        if im.width > _USER_IMG_MAX_PX or im.height > _USER_IMG_MAX_PX:
+            log_info("スキン画像の大きさは4096px以内にしてください: %s" % name)
+            return None
+        im.load()
+        return im.convert(mode)
+    except Exception:
+        log_exc("user skin image " + name)
+        return None
+
+
+def _frac4(v, default):
+    try:
+        a = [float(x) for x in v]
+        if len(a) == 4:
+            return [max(0.0, min(1.0, x)) for x in a]
+    except Exception:
+        pass
+    return list(default)
+
+
+def _fit(im, size):
+    return im.convert("RGBa").resize(size, LANCZOS).convert("RGBA") if im.size != tuple(size) else im
+
+
+def _skin_user(W, H, ref, v, seed, fill, kind, opt=None):
+    folder, meta = v["_dir"], v["_meta"]
+    acc = hex_rgb(v["accent"])
+    need = "panel_back.png" if kind == "panel" else "closed_back.png"
+    if _user_img(folder, need) is None:      # 読めない画像のときは、灰色の板で代用
+        plain = Image.new("RGBA", (W, H), (120, 120, 120, 255))
+        return _skin_dict(plain, None, None, (W * 0.1, H * 0.1, W * 0.9, H * 0.9), acc, (40, 40, 40))
+    if kind == "panel":
+        back = _fit(_user_img(folder, "panel_back.png"), (W, H))
+        pf = _user_img(folder, "panel_front.png")
+        front = _fit(pf, (W, H)) if pf is not None else None
+        d = _skin_dict(back, front, None, None, acc, (40, 40, 40))
+        return d
+    back = _fit(_user_img(folder, "closed_back.png"), (W, H))
+    cf = _user_img(folder, "closed_front.png")
+    front = _fit(cf, (W, H)) if cf is not None else None
+    cc = _user_img(folder, "closed_clip.png", "L")
+    clip = _thr(cc.resize((W, H), LANCZOS)) if cc is not None else None
+    bx = meta["closed_box"]
+    box = (bx[0] * W, bx[1] * H, bx[2] * W, bx[3] * H)
+    return _skin_dict(back, front, clip, box, acc, (40, 40, 40))
+
+
+def load_user_skins():
+    """skinsフォルダを調べ、使えるスキンを一覧に加える(起動時に1回)。"""
+    try:
+        names = sorted(os.listdir(SKINS_DIR))
+    except OSError:
+        return
+    for nm in names:
+        folder = os.path.join(SKINS_DIR, nm)
+        try:
+            if not os.path.isdir(folder) or os.path.islink(folder):
+                continue
+            with open(os.path.join(folder, "skin.json"), "r", encoding="utf-8") as f:
+                j = json.load(f)
+            if not (os.path.isfile(os.path.join(folder, "closed_back.png"))
+                    and os.path.isfile(os.path.join(folder, "panel_back.png"))):
+                log_info("スキン %s は closed_back.png と panel_back.png が必要です" % nm)
+                continue
+            key = "user:" + nm
+            label = str(j.get("name") or nm)[:20]
+            if label in SKIN_BY_LABEL:
+                label = "%s(追加)" % label
+            col = {}
+            for ck, dflt in (("text", "#ffffff"), ("tshadow", "#000000"), ("accent", "#ffd890")):
+                try:
+                    hex_rgb(str(j.get(ck, dflt)))
+                    col[ck] = str(j.get(ck, dflt))
+                except Exception:
+                    col[ck] = dflt
+            meta = dict(closed_box=_frac4(j.get("closed_box"), (0.1, 0.1, 0.9, 0.9)),
+                        panel_inset=_frac4(j.get("panel_inset"), (0.15, 0.15, 0.15, 0.15)))
+            USER_SKINS[key] = meta
+            SKIN_LIST.append((key, label, "追加したスキン"))
+            SKIN_KEYS.append(key)
+            SKIN_LABEL[key] = label
+            SKIN_BY_LABEL[label] = key
+            VARIANTS[key] = {"標準": dict(col, _dir=folder, _meta=meta)}
+            _SKIN_BUILDERS[key] = _skin_user
+        except Exception:
+            log_exc("load_user_skins " + nm)
+
+
+load_user_skins()
 
 
 def build_skin(skin, variant, W, H, ref, seed, fill, kind, opt=None):
