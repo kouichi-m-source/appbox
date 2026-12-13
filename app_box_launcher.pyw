@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.4.1"
+APP_VERSION = "0.5.0"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -1853,6 +1853,68 @@ def make_shortcut(target, dst_dir):
         return None
 
 
+# ---- 専用の置き場所へ自分を移す(exe版・Windows)
+def install_dir():
+    return os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
+
+
+def install_exe_path():
+    return os.path.join(install_dir(), "AppBox.exe")
+
+
+def start_menu_dir():
+    return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
+                        "Microsoft", "Windows", "Start Menu", "Programs")
+
+
+def is_installed_here(exe=None):
+    return is_under(exe or sys.executable, install_dir())
+
+
+def relocation_applies(exe=None, frozen=None, win=None, declined=False):
+    """専用の置き場所へ移す提案をするか。exe版のWindowsで、まだ置き場所にいないときだけ。"""
+    win = IS_WIN if win is None else win
+    frozen = getattr(sys, "frozen", False) if frozen is None else frozen
+    return bool(win and frozen and not declined and not is_installed_here(exe))
+
+
+def cmd_arg(name, argv=None):
+    """--name の次の引数(無ければNone)。"""
+    argv = sys.argv if argv is None else argv
+    if name in argv:
+        i = argv.index(name)
+        return argv[i + 1] if i + 1 < len(argv) else ""
+    return None
+
+
+def cleanup_old_exe(old, tries=30, wait=1.0):
+    """移す前のexeと、それを指すデスクトップのショートカットを消す。元のプロセスが終わるまで待つ。"""
+    if not old or not os.path.isfile(old):
+        return False
+    try:
+        lnks = desktop_shortcut_targets().get(_norm(old), []) if IS_WIN else []
+    except Exception:
+        lnks = []
+    for _ in range(tries):
+        try:
+            os.remove(old)
+            break
+        except FileNotFoundError:
+            break
+        except OSError:
+            time.sleep(wait)
+    else:
+        log_info("移す前のexeを消せませんでした: %s" % old)
+        return False
+    for l in lnks:
+        try:
+            os.remove(l)
+        except OSError:
+            pass
+    log_info("移す前のexeを消しました: %s (ショートカット %d 件)" % (old, len(lnks)))
+    return True
+
+
 def reveal(path):
     try:
         if IS_WIN:
@@ -3153,6 +3215,8 @@ class App:
         autostart_refresh()
         self.start_tray()
         self._update_empty()
+        if relocation_applies(declined=self.cfg.get("relocate") == "declined") and "--relocated" not in sys.argv:
+            self.root.after(900, self.offer_relocation)
 
     def _cb_exc(self, et, ev, tb):
         _excepthook(et, ev, tb)
@@ -3161,6 +3225,46 @@ class App:
         if getattr(self, "_tidied", False):
             return
         save_config(self.cfg)
+
+    def offer_relocation(self):
+        """exeを専用の置き場所へ移すかを確認し、移すなら、コピーして起動し直す。"""
+        dst = install_exe_path()
+        ok = messagebox.askyesno(APP_NAME, (
+            "AppBoxを専用の置き場所へ移しますか?\n\n"
+            "移し先: %s\n\n"
+            "・exeをコピーして、そこから起動し直します\n"
+            "・いまのexe(%s)と、それを指すデスクトップのショートカットは、移したあとで削除します\n"
+            "    (同じフォルダにあるほかのファイルは消しません)\n"
+            "・自動起動をオンにしている場合は、移し先へ向け直します\n"
+            "・スタートメニューにAppBoxを追加します\n\n"
+            "「いいえ」を選ぶと、今後は聞きません。") % (dst, sys.executable))
+        if not ok:
+            self.cfg["relocate"] = "declined"
+            self.save()
+            return
+        try:
+            os.makedirs(install_dir(), exist_ok=True)
+            shutil.copy2(sys.executable, dst)
+        except Exception as e:
+            log_exc("relocate copy")
+            messagebox.showwarning(APP_NAME, "移せませんでした。このまま使います。\n%s" % e)
+            return
+        try:
+            old_lnk = os.path.join(start_menu_dir(), "AppBox.lnk")
+            if os.path.exists(old_lnk):
+                os.remove(old_lnk)
+            make_shortcut(dst, start_menu_dir())
+        except Exception:
+            log_exc("relocate startmenu")
+        try:
+            self.save()
+            subprocess.Popen([dst, "--relocated", "--cleanup", sys.executable], close_fds=True,
+                             creationflags=0x00000008 | 0x00000200)     # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        except Exception as e:
+            log_exc("relocate launch")
+            messagebox.showwarning(APP_NAME, "移し先から起動できませんでした。\n%s" % e)
+            return
+        self.quit()
 
     def tidy_up(self):
         """アプリを片付ける: 内容を説明して確認してから、自動起動の解除・中身の返却・設定の削除をして終了する。"""
@@ -3177,8 +3281,12 @@ class App:
                 "4. 設定ファイルとログを削除する\n"
                 "    保存先: %s\n"
                 "5. AppBoxを終了する\n\n"
-                "AppBox本体のファイル(.exe や .pyw)は消しません。終了後に、ご自身で削除してください。\n"
-                "この操作は元に戻せません(箱の見た目などの設定が消えます)。") % (n_items, len(self.boxes), DATA_DIR)
+                "%s\n"
+                "この操作は元に戻せません(箱の見た目などの設定が消えます)。") % (
+            n_items, len(self.boxes), DATA_DIR,
+            ("終了後に、このAppBox本体(%s)と、スタートメニューのショートカットも削除します。" % install_dir())
+            if (IS_WIN and getattr(sys, "frozen", False) and is_installed_here())
+            else "AppBox本体のファイル(.exe や .pyw)は消しません。終了後に、ご自身で削除してください。")
         ttk.Label(win, text=text, justify="left", padding=(18, 14, 18, 8)).pack()
         bf = ttk.Frame(win, padding=(18, 0, 18, 14))
         bf.pack(anchor="e")
@@ -3238,7 +3346,19 @@ class App:
                 pass
         except Exception:
             log_exc("tidy files")
-        msg = "片付けが終わりました。AppBoxを終了します。\nAppBox本体のファイルは、ご自身で削除してください。"
+        gone_self = False
+        if IS_WIN and getattr(sys, "frozen", False) and is_installed_here():
+            try:
+                lnk = os.path.join(start_menu_dir(), "AppBox.lnk")
+                if os.path.exists(lnk):
+                    os.remove(lnk)
+                subprocess.Popen(["cmd", "/c", "ping -n 4 127.0.0.1 >nul & del /f /q \"%s\" & rmdir \"%s\"" % (
+                    sys.executable, install_dir())], creationflags=0x08000000 | 0x00000008, close_fds=True)
+                gone_self = True
+            except Exception:
+                log_exc("tidy self")
+        msg = "片付けが終わりました。AppBoxを終了します。" + (
+            "\nAppBox本体も、終了後に削除されます。" if gone_self else "\nAppBox本体のファイルは、ご自身で削除してください。")
         if left:
             msg += "\n\n中身が残っていたため消さなかった場所:\n" + "\n".join(left[:5])
         messagebox.showinfo(APP_NAME, msg)
@@ -3366,21 +3486,31 @@ class App:
         self.root.mainloop()
 
 
-def _single_instance():
+def _single_instance(wait=0.0):
+    """二重起動の防止。wait秒までは、前のプロセスの終了を待つ(置き場所への移動直後に使う)。"""
     if not IS_WIN:
         return True
+    t0 = time.time()
     try:
-        h = _kernel32.CreateMutexW(None, False, "AppBoxLauncher_SingleInstance")
-        if ctypes.GetLastError() == 183:  # ERROR_ALREADY_EXISTS
-            return False
-        _single_instance.handle = h
+        while True:
+            h = _kernel32.CreateMutexW(None, False, "AppBoxLauncher_SingleInstance")
+            if ctypes.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
+                _single_instance.handle = h
+                return True
+            try:
+                _kernel32.CloseHandle(h)
+            except Exception:
+                pass
+            if time.time() - t0 >= wait:
+                return False
+            time.sleep(0.3)
     except Exception:
         pass
     return True
 
 
 def main():
-    if not _single_instance():
+    if not _single_instance(wait=15.0 if "--relocated" in sys.argv else 0.0):
         try:
             r = tk.Tk()
             r.withdraw()
@@ -3390,7 +3520,12 @@ def main():
             pass
         return
     try:
-        App().run()
+        app = App()
+        old = cmd_arg("--cleanup")
+        if old:
+            import threading
+            threading.Thread(target=cleanup_old_exe, args=(old,), daemon=True).start()
+        app.run()
     except Exception:
         log_exc("main")
         raise
