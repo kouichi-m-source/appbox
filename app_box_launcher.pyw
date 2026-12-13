@@ -45,6 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
+APP_VERSION = "0.3.0"
 
 if IS_WIN:
     DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
@@ -429,6 +430,100 @@ def system_double_click():
         return True
 
 
+def virtual_screen():
+    """全モニタを合わせた範囲 (x, y, 幅, 高さ)。取れなければNone。"""
+    if IS_WIN:
+        try:
+            g = ctypes.windll.user32.GetSystemMetrics
+            w, h = g(78), g(79)
+            if w > 0 and h > 0:
+                return g(76), g(77), w, h
+        except Exception:
+            log_exc("virtual_screen")
+    return None
+
+
+AUTOSTART_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def autostart_command():
+    if getattr(sys, "frozen", False):
+        return '"%s"' % sys.executable
+    exe = sys.executable
+    if exe.lower().endswith("python.exe"):
+        pw = exe[:-10] + "pythonw.exe"
+        if os.path.exists(pw):
+            exe = pw
+    return '"%s" "%s"' % (exe, os.path.abspath(__file__))
+
+
+def autostart_get():
+    if not IS_WIN:
+        return False
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY) as k:
+            winreg.QueryValueEx(k, APP_NAME)
+        return True
+    except OSError:
+        return False
+    except Exception:
+        log_exc("autostart_get")
+        return False
+
+
+def autostart_set(on):
+    if not IS_WIN:
+        return
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE) as k:
+            if on:
+                winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_command())
+            else:
+                try:
+                    winreg.DeleteValue(k, APP_NAME)
+                except FileNotFoundError:
+                    pass
+    except Exception:
+        log_exc("autostart_set")
+
+
+def ask_exe_mode(root, n):
+    """.exeを入れるときの選択。'lnk'(ショートカット作成) / 'move'(本体を移動) / None(キャンセル)。"""
+    res = {"v": None}
+    w = tk.Toplevel(root)
+    w.title(APP_NAME)
+    w.resizable(False, False)
+    try:
+        w.attributes("-topmost", True)
+    except tk.TclError:
+        pass
+    ttk.Label(w, justify="left", padding=14, text=(
+        "アプリ本体(.exe)が%d個あります。\n\n"
+        "ショートカット作成: ショートカットだけを箱に入れます(おすすめ。アプリは壊れません)\n"
+        "本体を移動: .exe本体のファイルを、箱の専用フォルダへ移します" % n)).pack()
+    bf = ttk.Frame(w, padding=(14, 0, 14, 14))
+    bf.pack()
+
+    def done(v):
+        res["v"] = v
+        w.destroy()
+    ttk.Button(bf, text="ショートカット作成", command=lambda: done("lnk")).pack(side="left", padx=4)
+    ttk.Button(bf, text="本体を移動", command=lambda: done("move")).pack(side="left", padx=4)
+    ttk.Button(bf, text="キャンセル", command=lambda: done(None)).pack(side="left", padx=4)
+    w.protocol("WM_DELETE_WINDOW", lambda: done(None))
+    w.update_idletasks()
+    sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+    w.geometry("+%d+%d" % ((sw - w.winfo_reqwidth()) // 2, (sh - w.winfo_reqheight()) // 3))
+    try:
+        w.grab_set()
+    except tk.TclError:
+        pass
+    w.wait_window(w)
+    return res["v"]
+
+
 def layout_grid(n, iw, ih):
     """整列: 全部が入る最大のアイコンサイズを探す。戻り値は([(index, cx, cy, s, rot)], 隠れる数)"""
     s, gap, cols, rows = MIN_S, 2, 1, 1
@@ -641,6 +736,9 @@ OPEN_KEYS = [k for k, _, _ in OPEN_ON]
 PL_MODES = [("square", "正方形に近く"), ("ratio", "縦横の比率を指定"),
             ("rows", "縦(行数)だけ固定"), ("cols", "横(列数)だけ固定")]
 PL_KEYS = [k for k, _ in PL_MODES]
+CLOSE_ON = [("button", "×ボタン・右クリックメニューからだけ(おすすめ)"), ("outside", "外をクリックしたとき"),
+            ("leave", "マウスが外れたとき")]
+CLOSE_KEYS = [k for k, _ in CLOSE_ON]
 HOVER_DELAY = 220   # ms。通りすがりで開かないための待ち時間
 SKIN_KEYS = [k for k, _, _ in SKIN_LIST]
 SKIN_LABEL = {k: l for k, l, _ in SKIN_LIST}
@@ -1235,7 +1333,42 @@ def _compose(layer, sk, hover):
     return out
 
 
-def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=get_icon):
+def _glass_overlay(W, H, box, ref):
+    """木箱・缶箱のガラス蓋。中身(アイコン)の上に、反射と薄い曇りを重ねる。クリックには影響しない。"""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    if w < 8 or h < 8:
+        return None
+    ss = 2
+    Wd, Hd = W * ss, H * ss
+    X0, Y0, X1, Y1 = x0 * ss, y0 * ss, x1 * ss, y1 * ss
+    ov = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
+    ImageDraw.Draw(ov).rectangle((X0, Y0, X1, Y1), fill=(255, 255, 255, 20))
+    g = Image.linear_gradient("L").resize((X1 - X0, Y1 - Y0), BICUBIC).point(lambda v: int(max(0, 70 * (1 - v / 115.0))))
+    top = Image.new("RGBA", (X1 - X0, Y1 - Y0), (255, 255, 255, 255))
+    top.putalpha(g)
+    ov.alpha_composite(top, (X0, Y0))
+    bands = Image.new("RGBA", (Wd, Hd), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(bands)
+    bd.polygon([(X0 + .10 * (X1 - X0), Y1), (X0 + .30 * (X1 - X0), Y1), (X0 + .64 * (X1 - X0), Y0),
+                (X0 + .44 * (X1 - X0), Y0)], fill=(255, 255, 255, 46))
+    bd.polygon([(X0 + .35 * (X1 - X0), Y1), (X0 + .41 * (X1 - X0), Y1), (X0 + .75 * (X1 - X0), Y0),
+                (X0 + .69 * (X1 - X0), Y0)], fill=(255, 255, 255, 30))
+    ov = Image.alpha_composite(ov, bands)
+    ld = ImageDraw.Draw(ov)
+    lw = max(1, ss)
+    ld.line([(X0, Y0), (X1, Y0)], fill=(255, 255, 255, 130), width=lw * 2)
+    ld.line([(X0, Y0), (X0, Y1)], fill=(255, 255, 255, 90), width=lw * 2)
+    ld.line([(X0, Y1), (X1, Y1)], fill=(0, 0, 0, 70), width=lw * 2)
+    ld.line([(X1, Y0), (X1, Y1)], fill=(0, 0, 0, 50), width=lw * 2)
+    _star(ld, X0 + 0.10 * (X1 - X0), Y0 + 0.16 * (Y1 - Y0), max(5, ref * 0.07) * ss, (255, 255, 255, 235))
+    mask = Image.new("L", (Wd, Hd), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((X0, Y0, X1, Y1), radius=int(max(2, ref * 0.03) * ss), fill=255)
+    ov.putalpha(ImageChops.multiply(ov.getchannel("A"), mask))
+    return _premul_down(ov, (W, H))
+
+
+def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=get_icon, glass=False):
     """閉じた状態の画像を作る。(通常, ホバー)のRGB画像を返す。蓋はなく、中身は見えたまま。"""
     ref = min(W, H)
     sk = build_skin(skin, variant, W, H, ref, seed, fill, "closed")
@@ -1279,6 +1412,10 @@ def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=g
         layer = Image.alpha_composite(layer, sk["fx"])
     if sk["front"] is not None:
         layer = Image.alpha_composite(layer, sk["front"])
+    if glass and skin in ("wood", "tin"):
+        gl = _glass_overlay(W, H, (l, t, W - r, H - b), ref)
+        if gl is not None:
+            layer = Image.alpha_composite(layer, gl)
     if hidden > 0:
         d = ImageDraw.Draw(layer)
         f = get_font(11)
@@ -1330,6 +1467,8 @@ def new_container(index=0):
         "topmost": False,
         "open_on": "click",
         "show_name": False,
+        "close_on": "button",
+        "glass": False,
         "pl_mode": "square", "pl_rw": 4, "pl_rh": 3, "pl_n": 3,
         "seed": random.randrange(1, 10 ** 6),
         "items": [],
@@ -1367,6 +1506,8 @@ def load_config():
             d["topmost"] = bool(c.get("topmost", False))
             d["open_on"] = c.get("open_on") if c.get("open_on") in OPEN_KEYS else "click"
             d["show_name"] = bool(c.get("show_name", False))
+            d["close_on"] = c.get("close_on") if c.get("close_on") in CLOSE_KEYS else "button"
+            d["glass"] = bool(c.get("glass", False))
             d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
             d["pl_rw"] = _clamp(c.get("pl_rw", 4), 1, 20, 4)
             d["pl_rh"] = _clamp(c.get("pl_rh", 3), 1, 20, 3)
@@ -1534,6 +1675,8 @@ class Box:
         self._box_rect = (0, 0, 0, 0)
         self._entered = False
         self._opened_at = 0.0
+        self._dragging = False
+        self._catcher = None
 
         c = self.canvas
         c.bind("<ButtonPress-1>", self._press)
@@ -1549,7 +1692,85 @@ class Box:
                 c.dnd_bind("<<Drop>>", self._on_drop)
             except Exception:
                 log_exc("dnd register")
+        self._rescue_offscreen()
         self.refresh()
+
+    # --- 画面内への補正(画面外に出てしまうと操作できなくなるため)
+    def _screen_box(self):
+        vs = virtual_screen()
+        if vs:
+            return vs
+        return 0, 0, self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+
+    def _clamp_xy(self, x, y, w, h):
+        vx, vy, vw, vh = self._screen_box()
+        return max(vx, min(x, vx + vw - w)), max(vy, min(y, vy + vh - h))
+
+    def _rescue_offscreen(self):
+        W, H = self.size()
+        x, y = self._clamp_xy(self.d["x"], self.d["y"], W, H)
+        if (x, y) != (self.d["x"], self.d["y"]):
+            self.d["x"], self.d["y"] = x, y
+            self.app.save()
+
+    # --- ライン用: 見えない受け皿(内側が透明でもクリック・ホバーに反応させる)
+    def _sync_catcher(self):
+        want = self.d["skin"] == "line" and not self.d.get("fill") and self.panel is None
+        if not want:
+            if self._catcher is not None:
+                if self.panel is None and not (self.d["skin"] == "line" and not self.d.get("fill")):
+                    try:
+                        self._catcher.destroy()
+                    except tk.TclError:
+                        pass
+                    self._catcher = None
+                else:
+                    try:
+                        self._catcher.withdraw()
+                    except tk.TclError:
+                        pass
+            return
+        if self._catcher is None:
+            cw = tk.Toplevel(self.app.root)
+            cw.overrideredirect(True)
+            cw.configure(bg="#808080", cursor="hand2")
+            try:
+                cw.attributes("-alpha", 0.01)
+            except tk.TclError:
+                pass
+            for seq, fn in (("<ButtonPress-1>", self._press), ("<Double-ButtonPress-1>", self._dpress),
+                            ("<B1-Motion>", self._motion), ("<ButtonRelease-1>", self._release),
+                            ("<Button-3>", self._menu), ("<Enter>", self._enter), ("<Leave>", self._leave)):
+                cw.bind(seq, fn)
+            if HAS_DND:
+                try:
+                    cw.drop_target_register(DND_FILES)
+                    cw.dnd_bind("<<Drop>>", self._on_drop)
+                except Exception:
+                    log_exc("dnd register catcher")
+            self._catcher = cw
+        try:
+            self._catcher.deiconify()
+        except tk.TclError:
+            pass
+        self._place_catcher()
+        try:
+            self.win.lift()
+        except tk.TclError:
+            pass
+
+    def _place_catcher(self):
+        cw = self._catcher
+        if cw is None:
+            return
+        try:
+            W, H = self.size()
+            ins = int(max(10, int(min(W, H) * 0.2)) * 0.3) + 3
+            cw.geometry("%dx%d+%d+%d" % (max(1, W - 2 * ins), max(1, H - 2 * ins),
+                                         self.win.winfo_x() + ins, self.win.winfo_y() + ins))
+            cw.attributes("-topmost", bool(self.d.get("topmost")))
+        except tk.TclError:
+            pass
 
     # --- 大きさ・描画
     def size(self):
@@ -1559,7 +1780,8 @@ class Box:
     def refresh(self):
         W, H = self.size()
         n, h = render_closed(self.d["items"], W, H, self.d["style"], self.d["skin"], self.d["theme"],
-                             self.d["seed"], bool(self.d.get("fill")))
+                             self.d["seed"], bool(self.d.get("fill")),
+                             glass=bool(self.d.get("glass")))
         self.ph_n = ImageTk.PhotoImage(n)
         self.ph_h = ImageTk.PhotoImage(h)
         self.canvas.config(width=W, height=H)
@@ -1569,6 +1791,8 @@ class Box:
             self.win.attributes("-topmost", bool(self.d.get("topmost")))
         except tk.TclError:
             pass
+        self.win.update_idletasks()
+        self._sync_catcher()
 
     # --- ドラッグ移動 / クリック
     def _mode(self):
@@ -1627,12 +1851,17 @@ class Box:
             self.close_panel()
         self._moved = True
         self.win.geometry("+%d+%d" % (wx + dx, wy + dy))
+        self._place_catcher()
 
     def _release(self, e):
         if self._drag0 is None:
             return
         if self._moved:
-            self.d["x"], self.d["y"] = self.win.winfo_x(), self.win.winfo_y()
+            W, H = self.size()
+            x, y = self._clamp_xy(self.win.winfo_x(), self.win.winfo_y(), W, H)
+            self.d["x"], self.d["y"] = x, y
+            self.win.geometry("+%d+%d" % (x, y))
+            self._place_catcher()
             self.app.save()
         elif self._mode() == "click":
             self._toggle_panel()
@@ -1653,6 +1882,8 @@ class Box:
         m.add_command(label="この容器を削除", command=lambda: self.app.remove_box(self))
         m.add_separator()
         m.add_command(label="AppBoxを終了", command=self.app.quit)
+        m.add_separator()
+        m.add_command(label="AppBox v%s" % APP_VERSION, state="disabled")
         self._popup(m, e.x_root, e.y_root)
 
     def _popup(self, menu, x, y):
@@ -1718,15 +1949,10 @@ class Box:
         exes = [p for p in todo if os.path.isfile(p) and p.lower().endswith(".exe")]
         exe_shortcut = True
         if exes and IS_WIN:
-            ans = messagebox.askyesnocancel(
-                APP_NAME,
-                "アプリ本体(.exe)が%d個あります。\n\n"
-                "[はい]  ショートカットを作って入れる(おすすめ。アプリは壊れません)\n"
-                "[いいえ]  本体ファイルを箱の専用フォルダへ移動する\n"
-                "[キャンセル]  何もしない" % len(exes), parent=parent)
+            ans = ask_exe_mode(self.app.root, len(exes))
             if ans is None:
                 return 0
-            exe_shortcut = bool(ans)
+            exe_shortcut = (ans == "lnk")
         new, fails, notes = [], [], 0
         try:
             self.win.configure(cursor="watch")
@@ -1895,7 +2121,8 @@ class Box:
         PH = rows * cell + header + t + b
         bg = render_panel_bg(skin, variant, PW, PH, cell, self.d["seed"], bool(self.d.get("fill")))
 
-        self._box_rect = (self.win.winfo_x(), self.win.winfo_y(), self.win.winfo_width(), self.win.winfo_height())
+        bw_, bh_ = self.size()
+        self._box_rect = (self.d["x"], self.d["y"], bw_, bh_)
         p = tk.Toplevel(self.app.root)
         p.overrideredirect(True)
         p.configure(bg=KEY_HEX)
@@ -1942,9 +2169,14 @@ class Box:
                 name = name[:-1]
             return name + "…"
 
+        # 隅のボタン(左上=設定、右上=閉じる)。枠の角の丸みに合わせて、できるだけ隅に寄せる
+        R = {"simple": max(10, int(cell * 0.2)), "line": max(10, int(cell * 0.2)), "wood": 3,
+             "tin": max(6, int(cell * 0.085)), "ice": 8,
+             "bag": int(min(min(PW, PH) * 0.40, cell * 0.55))}.get(skin, 10)
+        cpos = int(max(11, R - (R - 9) * 0.7071))
         top0 = t + header
         if header:
-            put_text(l + 4, t + header // 2, self.d["name"], "w", (fam, 9, "bold"))
+            put_text(max(l + 4, cpos + 12), t + header // 2, self.d["name"], "w", (fam, 9, "bold"))
         isz = int(cell * 0.5)
         tile_ph = {}
         for i in range(n):
@@ -1959,12 +2191,17 @@ class Box:
             put_text(x0 + cell // 2, iy + isz + 4, fit(display_name(items[i])), "n", (fam, 9))
         if n == 0:
             put_text(l + cell // 2, top0 + cell // 2, "ここへドロップ", "center", (fam, 9))
-        # 閉じるボタン(右上の隅に小さく)
-        ccx = PW - r - 11
-        ccy = (t + header // 2) if header else (t + 11)
+        ccx, ccy = PW - cpos, cpos          # 閉じる
+        gcx, gcy = cpos, cpos               # 設定
         cv.create_oval(ccx - 8, ccy - 8, ccx + 8, ccy + 8, fill=shd, outline=txt)
         for sx in (-1, 1):
             cv.create_line(ccx - 3, ccy - 3 * sx, ccx + 3, ccy + 3 * sx, fill=txt, width=2)
+        cv.create_oval(gcx - 8, gcy - 8, gcx + 8, gcy + 8, fill=shd, outline=txt)
+        for k in range(8):
+            ang = k * math.pi / 4
+            cv.create_line(gcx + 4 * math.cos(ang), gcy + 4 * math.sin(ang),
+                           gcx + 6.5 * math.cos(ang), gcy + 6.5 * math.sin(ang), fill=txt, width=2)
+        cv.create_oval(gcx - 3.5, gcy - 3.5, gcx + 3.5, gcy + 3.5, outline=txt, width=2)
         self._tile_imgs = imgs
 
         st = {"hov": None, "p": None, "ghost": None, "gwin": None}
@@ -1994,12 +2231,15 @@ class Box:
         def in_close(e):
             return abs(e.x - ccx) <= 9 and abs(e.y - ccy) <= 9
 
+        def in_gear(e):
+            return abs(e.x - gcx) <= 9 and abs(e.y - gcy) <= 9
+
         def put_hl(i):
             cv.coords(hl, l + (i % cols) * cell + 3, top0 + (i // cols) * cell + 3)
             cv.itemconfigure(hl, state="normal")
 
         def on_motion(e):
-            i = None if in_close(e) else tile_at(e)
+            i = None if (in_close(e) or in_gear(e)) else tile_at(e)
             if i == st["hov"]:
                 return
             st["hov"] = i
@@ -2015,6 +2255,9 @@ class Box:
         def on_press(e):
             if in_close(e):
                 st["p"] = {"k": "close"}
+                return
+            if in_gear(e):
+                st["p"] = {"k": "gear"}
                 return
             i = tile_at(e)
             if i is None:
@@ -2039,12 +2282,15 @@ class Box:
                 if not q["moved"] and abs(dx) + abs(dy) < 6:
                     return
                 q["moved"] = True
-                p.geometry("+%d+%d" % (q["px"] + dx, q["py"] + dy))
+                self._dragging = True
+                nx, ny = self._clamp_xy(q["px"] + dx, q["py"] + dy, p.winfo_width(), p.winfo_height())
+                p.geometry("+%d+%d" % (nx, ny))
             elif q["k"] == "tile":
                 if not q["moved"] and abs(e.x - q["x"]) + abs(e.y - q["y"]) < 6:
                     return
                 if not q["moved"]:
                     q["moved"] = True
+                    self._dragging = True
                     st["ghost"] = cv.create_image(e.x, e.y, image=tile_ph[q["i"]])
                 if outside_panel(e):
                     cv.itemconfigure(hl, state="hidden")
@@ -2073,11 +2319,15 @@ class Box:
 
         def on_release(e):
             q, st["p"] = st["p"], None
+            self._dragging = False
             if not q:
                 return
             if q["k"] == "close":
                 if in_close(e):
                     self.close_panel()
+            elif q["k"] == "gear":
+                if in_gear(e):
+                    self.open_settings()
             elif q["k"] == "edge":
                 if q["moved"]:
                     self.d["x"], self.d["y"] = p.winfo_x(), p.winfo_y()
@@ -2109,7 +2359,7 @@ class Box:
                     self._launch(items[q["i"]])
 
         def on_rclick(e):
-            i = None if in_close(e) else tile_at(e)
+            i = None if (in_close(e) or in_gear(e)) else tile_at(e)
             if i is not None:
                 self._tile_menu(e, i)
             else:
@@ -2129,8 +2379,9 @@ class Box:
             except Exception:
                 log_exc("dnd register panel")
 
-        x = max(8, min(self._box_rect[0], sw - PW - 8))
-        y = max(8, min(self._box_rect[1], sh - PH - 56))
+        vx, vy, vw, vh = self._screen_box()
+        x = max(vx + 8, min(self._box_rect[0], vx + vw - PW - 8))
+        y = max(vy + 8, min(self._box_rect[1], vy + vh - PH - 56))
         p.geometry("+%d+%d" % (x, y))
         p.bind("<Escape>", lambda _e: self.close_panel())
         self.panel = p
@@ -2140,6 +2391,8 @@ class Box:
         self._had_focus = False
         try:
             self.win.withdraw()        # 開いている間は閉じた状態の箱を隠す(はみ出し防止)
+            if self._catcher is not None:
+                self._catcher.withdraw()
             p.focus_force()
             cv.focus_set()
         except tk.TclError:
@@ -2151,8 +2404,10 @@ class Box:
         if not p:
             return
         try:
+            mode = self.d.get("close_on", "button")
             outside = False
-            if not self._menu_open:
+            busy = self._menu_open or self._dragging
+            if mode == "outside" and not busy:
                 if IS_WIN:
                     down = (_user32.GetAsyncKeyState(0x01) & 0x8000) or (_user32.GetAsyncKeyState(0x02) & 0x8000)
                     if down:
@@ -2166,7 +2421,7 @@ class Box:
                     self._had_focus = True
                 elif self._had_focus and f is None:
                     outside = True
-            if not outside and self._mode() == "hover" and not self._menu_open:
+            if mode == "leave" and not busy:
                 px, py = p.winfo_pointerxy()
                 in_p = (p.winfo_rootx() <= px < p.winfo_rootx() + p.winfo_width()
                         and p.winfo_rooty() <= py < p.winfo_rooty() + p.winfo_height())
@@ -2198,10 +2453,18 @@ class Box:
             self.panel = None
             self.panel_closed_at = time.time()
             self._tile_imgs = []
+            self._dragging = False
             if reshow:
                 try:
+                    bw, bh = self._box_rect[2], self._box_rect[3]
+                    x, y = self._clamp_xy(self.d["x"], self.d["y"], bw, bh)   # 画面外に出ないように
+                    if (x, y) != (self.d["x"], self.d["y"]):
+                        self.d["x"], self.d["y"] = x, y
+                        self.app.save()
+                    self.win.geometry("+%d+%d" % (x, y))
                     self.win.deiconify()
                     self.win.attributes("-topmost", bool(self.d.get("topmost")))
+                    self._sync_catcher()
                 except tk.TclError:
                     pass
 
@@ -2258,6 +2521,11 @@ class Box:
 
     def destroy(self):
         self.close_panel()
+        if self._catcher is not None:
+            try:
+                self._catcher.destroy()
+            except tk.TclError:
+                pass
         if self.settings and self.settings.winfo_exists():
             self.settings.destroy()
         self.win.destroy()
@@ -2287,6 +2555,9 @@ class SettingsDialog(tk.Toplevel):
         self.v_top = tk.BooleanVar(value=bool(d.get("topmost")))
         self.v_open = tk.StringVar(value=d.get("open_on", "click"))
         self.v_showname = tk.BooleanVar(value=bool(d.get("show_name")))
+        self.v_close = tk.StringVar(value=d.get("close_on", "button"))
+        self.v_glass = tk.BooleanVar(value=bool(d.get("glass")))
+        self.v_auto = tk.BooleanVar(value=autostart_get())
         self.v_plmode = tk.StringVar(value=d.get("pl_mode", "square"))
         self.v_rw = tk.IntVar(value=d.get("pl_rw", 4))
         self.v_rh = tk.IntVar(value=d.get("pl_rh", 3))
@@ -2317,8 +2588,10 @@ class SettingsDialog(tk.Toplevel):
         self.cb_theme = ttk.Combobox(fk, textvariable=self.v_theme, values=variant_names(d["skin"]),
                                      state="readonly", width=12)
         self.cb_theme.grid(row=1, column=1, sticky="w", padx=4, pady=1)
-        ttk.Checkbutton(fk, text="ラインの内側を薄く塗る(クリックしやすくなる)", variable=self.v_fill).grid(
-            row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.cb_fill = ttk.Checkbutton(fk, text="内側を薄く塗る(見た目だけの設定。塗らなくてもクリックできます)", variable=self.v_fill)
+        self.cb_fill.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.cb_glass = ttk.Checkbutton(fk, text="ガラスの蓋(閉じた状態に反射を重ねる)", variable=self.v_glass)
+        self.cb_glass.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
         r += 1
         fz = ttk.LabelFrame(left, text="閉じた状態のサイズ(マス数)", padding=6)
         fz.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
@@ -2385,20 +2658,33 @@ class SettingsDialog(tk.Toplevel):
         ttk.Radiobutton(fo2, text="横だけ固定", value="cols", variable=self.v_plmode).grid(row=5, column=0, sticky="w")
         ttk.Spinbox(fo2, from_=1, to=20, width=3, textvariable=self.v_pln).grid(row=4, column=1, rowspan=2)
         ttk.Label(fo2, text="マス(縦=行数 / 横=列数)").grid(row=4, column=2, columnspan=2, rowspan=2, sticky="w")
+        ttk.Label(fo2, text="閉じる操作").grid(row=10, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        for k, (val, lab) in enumerate(CLOSE_ON):
+            ttk.Radiobutton(fo2, text=lab, value=val, variable=self.v_close).grid(
+                row=11 + k, column=0, columnspan=4, sticky="w")
         ttk.Label(fo2, text="アプリの起動(開いた状態・全容器共通)").grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
         for k, (val, lab) in enumerate((("auto", "PCの設定に合わせる"), ("single", "シングルクリック"),
                                         ("double", "ダブルクリック"))):
             ttk.Radiobutton(fo2, text=lab, value=val, variable=self.v_launch).grid(
                 row=7 + k, column=0, columnspan=4, sticky="w")
+        if IS_WIN:
+            ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
+                anchor="w", pady=(6, 0))
         ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_fill, self.v_top, self.v_cell, self.v_open,
-                  self.v_showname, self.v_plmode, self.v_rw, self.v_rh, self.v_pln, self.v_launch):
+                  self.v_showname, self.v_plmode, self.v_rw, self.v_rh, self.v_pln, self.v_launch,
+                  self.v_close, self.v_glass, self.v_auto):
             v.trace_add("write", self._changed)
         self.reload_list()
+        self._sync_options(d["skin"])
         self._busy = False
+        try:
+            self.attributes("-topmost", True)
+        except tk.TclError:
+            pass
         self.bind("<Escape>", lambda _e: self.destroy())
         self._place_beside_box()
 
@@ -2419,6 +2705,17 @@ class SettingsDialog(tk.Toplevel):
             self.geometry("+%d+%d" % (x, y))
         except tk.TclError:
             pass
+
+    def _sync_options(self, skin):
+        """スキンに意味のある設定だけを出す(内側を塗る=ラインだけ、ガラス蓋=木箱・缶箱だけ)。"""
+        if skin == "line":
+            self.cb_fill.grid()
+        else:
+            self.cb_fill.grid_remove()
+        if skin in ("wood", "tin"):
+            self.cb_glass.grid()
+        else:
+            self.cb_glass.grid_remove()
 
     def _preset(self, w, h):
         self.v_w.set(w)
@@ -2449,7 +2746,12 @@ class SettingsDialog(tk.Toplevel):
         d["skin"] = SKIN_BY_LABEL.get(self.v_skin.get(), "simple")
         names = variant_names(d["skin"])
         d["theme"] = self.v_theme.get() if self.v_theme.get() in names else names[0]
+        self._sync_options(d["skin"])
         d["fill"] = bool(self.v_fill.get())
+        d["glass"] = bool(self.v_glass.get())
+        d["close_on"] = self.v_close.get() if self.v_close.get() in CLOSE_KEYS else "button"
+        if IS_WIN and bool(self.v_auto.get()) != autostart_get():
+            autostart_set(bool(self.v_auto.get()))
         d["topmost"] = bool(self.v_top.get())
         d["open_on"] = self.v_open.get() if self.v_open.get() in OPEN_KEYS else "click"
         d["show_name"] = bool(self.v_showname.get())
@@ -2469,8 +2771,9 @@ class SettingsDialog(tk.Toplevel):
         else:
             self.box.refresh()
         self.box.app.save()
-        if self.box.panel:
-            self.box.close_panel()
+        if self.box.panel:                 # 開いたまま、変更を反映する
+            self.box.close_panel(reshow=False)
+            self.box.open_panel(force=True)
 
     def _fit_desktop(self):
         px = desktop_cell_px()
@@ -2548,6 +2851,13 @@ class App:
         b.open_settings()
 
     def remove_box(self, box):
+        try:
+            self._remove_box(box)
+        except Exception as e:
+            log_exc("remove_box")
+            messagebox.showerror(APP_NAME, "容器を削除できませんでした。\n%s" % e)
+
+    def _remove_box(self, box):
         if not messagebox.askyesno(APP_NAME, "「%s」を削除しますか?\n中に入れたものは、すべてデスクトップへ戻します。" % box.d["name"],
                                    parent=box.panel or box.win):
             return

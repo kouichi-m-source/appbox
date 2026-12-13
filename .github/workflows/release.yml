@@ -1,0 +1,40 @@
+name: Build and release
+
+# バージョンタグ(例: V1.0.0)を push すると、AppBox.exe をビルドしてリリースに添付します。
+# 手動実行(Actionsの Run workflow)では、成果物(artifact)としてだけ保存します。
+on:
+  push:
+    tags:
+      - "V*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Build exe
+        run: >
+          pyinstaller --noconfirm --onefile --noconsole --name AppBox --icon icon.ico
+          --collect-all tkinterdnd2 --hidden-import pystray._win32
+          app_box_launcher.pyw
+      - uses: actions/upload-artifact@v4
+        with:
+          name: AppBox
+          path: dist/AppBox.exe
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/AppBox.exe
+          generate_release_notes: true
