@@ -2560,32 +2560,51 @@ def _help_skin():
             "  ・見本: GitHubの skins_sample\\sample_note")
 
 
-def show_help(parent, title, text, folder=None):
-    """読むだけの説明ウィンドウ。folderがあれば、そのフォルダを開くボタンも付ける。"""
+def show_help(parent, start=0):
+    """読むだけのヘルプ。1つのウィンドウに、3つの項目をタブで並べる。"""
+    tabs = [("ファイル構成", _help_files(), DATA_DIR), ("アンインストールのしかた", _help_uninstall(), None),
+            ("スキン追加のルール", _help_skin(), SKINS_DIR)]
     win = tk.Toplevel(parent)
-    win.title(title)
-    win.geometry("640x480")
+    win.title("ヘルプ")
+    win.geometry("680x520")
     bf = ttk.Frame(win, padding=(10, 6))
     bf.pack(side="bottom", fill="x")
-    if folder:
-        def opn():
-            try:
-                os.makedirs(folder, exist_ok=True)
-            except OSError:
-                pass
-            launch(folder, parent=win)
-        ttk.Button(bf, text="フォルダを開く", command=opn).pack(side="left")
+    nb = ttk.Notebook(win)
+    nb.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+    folders = []
+
+    def opn():
+        fld = folders[nb.index("current")]
+        if not fld:
+            return
+        try:
+            os.makedirs(fld, exist_ok=True)
+        except OSError:
+            pass
+        launch(fld, parent=win)
+    btn = ttk.Button(bf, text="フォルダを開く", command=opn)
     ttk.Button(bf, text="閉じる", command=win.destroy).pack(side="right")
-    body = ttk.Frame(win)
-    body.pack(fill="both", expand=True, padx=10, pady=(10, 0))
-    sb = ttk.Scrollbar(body)
-    sb.pack(side="right", fill="y")
-    t = tk.Text(body, wrap="word", yscrollcommand=sb.set, padx=8, pady=6, relief="flat", bg="#fbfbfb",
-                font=(("Yu Gothic UI" if IS_WIN else "TkDefaultFont"), 10))
-    t.pack(side="left", fill="both", expand=True)
-    sb.config(command=t.yview)
-    t.insert("1.0", text)
-    t.config(state="disabled")
+    for title, text, fld in tabs:
+        fr = ttk.Frame(nb)
+        sb = ttk.Scrollbar(fr)
+        sb.pack(side="right", fill="y")
+        t = tk.Text(fr, wrap="word", yscrollcommand=sb.set, padx=8, pady=6, relief="flat", bg="#fbfbfb",
+                    font=(("Yu Gothic UI" if IS_WIN else "TkDefaultFont"), 10))
+        t.pack(side="left", fill="both", expand=True)
+        sb.config(command=t.yview)
+        t.insert("1.0", text)
+        t.config(state="disabled")
+        nb.add(fr, text=title)
+        folders.append(fld)
+
+    def on_tab(_e=None):
+        if folders[nb.index("current")]:
+            btn.pack(side="left")
+        else:
+            btn.pack_forget()
+    nb.bind("<<NotebookTabChanged>>", on_tab)
+    nb.select(start)
+    on_tab()
     win.bind("<Escape>", lambda _e: win.destroy())
     win.focus_set()
     return win
@@ -3703,12 +3722,8 @@ class SettingsDialog(tk.Toplevel):
         if IS_WIN:
             ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
                 anchor="w", pady=(4, 0))
-        fh = ttk.LabelFrame(right, text="ヘルプ(読むだけ)", padding=6)
-        fh.pack(fill="x", pady=(10, 0))
-        for lab, fn, fld in (("ファイル構成", _help_files, DATA_DIR), ("アンインストールのしかた", _help_uninstall, None),
-                             ("スキン追加のルール", _help_skin, SKINS_DIR)):
-            ttk.Button(fh, text=lab, command=lambda lab=lab, fn=fn, fld=fld: show_help(self, lab, fn(), fld)).pack(
-                fill="x", pady=1)
+        ttk.Button(right, text="ヘルプ(ファイル構成・アンインストール・スキン追加)", command=lambda: show_help(self)).pack(
+            fill="x", pady=(10, 0))
         ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
