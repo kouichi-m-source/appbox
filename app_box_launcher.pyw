@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.3.1"
+APP_VERSION = "0.3.2"
 
 if IS_WIN:
     DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
@@ -585,6 +585,19 @@ def desktop_shortcut_targets():
     except Exception:
         log_exc("desktop_shortcut_targets")
         return {}
+
+
+def catcher_shape(cw, w, h, R):
+    """透明な受け皿の形を、角の丸い長方形にする(角の外側は色抜きでクリックが素通りする)。"""
+    cv = getattr(cw, "_cv", None)
+    if cv is None:
+        cv = tk.Canvas(cw, bg=KEY_HEX, highlightthickness=0, bd=0, cursor="hand2")
+        cv.pack(fill="both", expand=True)
+        cw._cv = cv
+    cv.delete("all")
+    pts = _rr_path(0, 0, max(2, w - 1), max(2, h - 1), R, 3)
+    cv.create_polygon(pts, fill="#808080", outline="#808080")
+    return cv
 
 
 class _Ev:
@@ -1183,9 +1196,9 @@ def _skin_ice(W, H, ref, v, seed, fill, kind):
         veil = veil.filter(ImageFilter.GaussianBlur(max(1, ref * 0.012)))
         hl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
         hd = ImageDraw.Draw(hl)
-        P = [(.06, .08), (.52, .04), (.30, .34), (.06, .40)]
+        P = [(.06, .08), (.62, .04), (.36, .46), (.06, .52)]
         hd.polygon([(bx0 + x * bw, by0 + y * bh) for x, y in P], fill=(255, 255, 255, 92))
-        P2 = [(.58, .03), (.70, .02), (.50, .27), (.40, .29)]
+        P2 = [(.68, .03), (.82, .02), (.58, .33), (.46, .35)]
         hd.polygon([(bx0 + x * bw, by0 + y * bh) for x, y in P2], fill=(255, 255, 255, 56))
         hl.putalpha(ImageChops.multiply(hl.getchannel("A"), clip))
         front = Image.alpha_composite(Image.alpha_composite(front, veil), hl)
@@ -1815,8 +1828,9 @@ class Box:
         if self._catcher is None:
             cw = tk.Toplevel(self.app.root)
             cw.overrideredirect(True)
-            cw.configure(bg="#808080", cursor="hand2")
+            cw.configure(bg=KEY_HEX, cursor="hand2")
             try:
+                cw.attributes("-transparentcolor", KEY_HEX)
                 cw.attributes("-alpha", 0.01)
             except tk.TclError:
                 pass
@@ -1824,7 +1838,9 @@ class Box:
                             ("<B1-Motion>", self._motion), ("<ButtonRelease-1>", self._release),
                             ("<Button-3>", self._menu), ("<Enter>", self._enter), ("<Leave>", self._leave)):
                 cw.bind(seq, fn)
+            catcher_shape(cw, 10, 10, 4)
             self._dnd_register(cw)
+            self._dnd_register(cw._cv)
             self._catcher = cw
         try:
             self._catcher.deiconify()
@@ -1845,6 +1861,7 @@ class Box:
             ins = 0   # 縁の内側すべてを受け皿にする(角の丸みの外側だけ少し余る)
             cw.geometry("%dx%d+%d+%d" % (max(1, W - 2 * ins), max(1, H - 2 * ins),
                                          self.win.winfo_x() + ins, self.win.winfo_y() + ins))
+            catcher_shape(cw, W, H, max(10, int(min(W, H) * 0.2)))
             cw.attributes("-topmost", bool(self.d.get("topmost")))
         except tk.TclError:
             pass
@@ -2507,8 +2524,9 @@ class Box:
         if skin == "line" and not self.d.get("fill"):
             pc = tk.Toplevel(self.app.root)
             pc.overrideredirect(True)
-            pc.configure(bg="#808080", cursor="hand2")
+            pc.configure(bg=KEY_HEX, cursor="hand2")
             try:
+                pc.attributes("-transparentcolor", KEY_HEX)
                 pc.attributes("-alpha", 0.01)
                 pc.attributes("-topmost", True)
             except tk.TclError:
@@ -2518,7 +2536,9 @@ class Box:
                             ("<Button-3>", on_rclick), ("<Motion>", on_motion)):
                 pc.bind(seq, lambda e, fn=fn: fn(_Ev(e, ins, ins)))
             pc.bind("<Leave>", on_leave)
+            catcher_shape(pc, PW, PH, R)
             self._dnd_register(pc)
+            self._dnd_register(pc._cv)
             self._pc = pc
             place_pc(x, y)
             p.lift()
