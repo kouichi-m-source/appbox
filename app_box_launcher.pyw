@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.7.0"
+APP_VERSION = "0.7.1"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -2481,6 +2481,116 @@ def reveal(path):
         log_exc("reveal")
 
 
+# ---------------------------------------------------------------- ヘルプ(設定画面から開く)
+def _help_files():
+    exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
+    return ("【このアプリのファイル構成】\n\n"
+            "■ アプリ本体\n"
+            "  いま動いているファイル: %s\n"
+            "  exe版は、初回に「専用の置き場所へ移しますか」で「はい」を選ぶと\n"
+            "  %s\n"
+            "  へ移ります。\n\n"
+            "■ データの保存場所(すべてこの中)\n"
+            "  %s\n"
+            "    config.json … 箱の設定(中のアプリの場所を含むので、公開しないでください)\n"
+            "    error.log   … エラーや起動の記録\n"
+            "    boxes\\<箱のid>\\ … 箱に入れたファイルの実体(右クリック「専用フォルダを開く」で開けます)\n"
+            "    skins\\<スキン名>\\ … 自作スキンの画像(あるときだけ)\n\n"
+            "■ Windowsに登録されるもの\n"
+            "  ・自動起動(オンのとき): レジストリ HKEY_CURRENT_USER\\%s の「%s」\n"
+            "  ・スタートメニューのショートカット(exe版で置き場所へ移したとき)\n"
+            "    %s\n\n"
+            "■ 保存場所を変えたいとき\n"
+            "  環境変数 APPBOX_DATA にフォルダを指定して起動します。") % (
+        exe, install_dir(), DATA_DIR, AUTOSTART_KEY, APP_NAME, os.path.join(start_menu_dir(), "AppBox.lnk"))
+
+
+def _help_uninstall():
+    return ("【アンインストールのしかた】\n\n"
+            "AppBoxにはインストーラーがありません。次の順で片付けます。\n\n"
+            "1. 箱を右クリックしたメニュー、またはトレイのメニューの「アプリを片付ける…」を押す。\n"
+            "   内容が表示され、確認してから次を行います。\n"
+            "     ・すべての箱の中身をデスクトップへ戻す(1つでも戻せなければ中止)\n"
+            "     ・箱を削除する\n"
+            "     ・Windowsの自動起動の登録を解除する\n"
+            "     ・config.json と error.log を削除する\n"
+            "     ・AppBoxを終了する\n\n"
+            "2. 本体の削除\n"
+            "   ・専用の置き場所へ移した exe 版: 終了後に本体と、スタートメニューのショートカットも自動で削除されます。\n"
+            "   ・それ以外(exeを好きな場所に置いている・.pywで動かしている): 終了後に、そのファイルを自分で削除してください。\n\n"
+            "3. 残るもの\n"
+            "   ・自作スキンの画像(%s)は消しません。不要なら、フォルダごと自分で削除してください。\n"
+            "   ・デスクトップへ戻したファイルは、そのまま残ります。\n\n"
+            "注意\n"
+            "  ・本体のファイルを先に消しても、動いているAppBoxは止まりません(トレイの「終了」で止めます)。\n"
+            "  ・自動起動をオンにしたまま本体を消しても、起動時のコマンドは「ファイルがあれば起動」の形なので、エラーにはなりません。\n"
+            "    登録そのものは、先に「アプリを片付ける…」を実行すると消えます。") % SKINS_DIR
+
+
+def _help_skin():
+    return ("【スキン(見た目)の追加のルール】\n\n"
+            "画像だけでスキンを追加できます。コードは使わず、実行もしません。\n\n"
+            "1. 次の場所に、スキン用のフォルダを作る(フォルダ名は何でもよい)\n"
+            "   %s\\<スキン名>\\\n"
+            "2. フォルダに、下のファイルを入れる\n"
+            "     skin.json        … 表示名・色・範囲(必須)\n"
+            "     closed_back.png  … 閉じた状態の、アイコンより奥の絵(必須)\n"
+            "     closed_front.png … 閉じた状態の、アイコンより手前の絵(蓋・テープなど。任意)\n"
+            "     closed_clip.png  … 閉じた状態でアイコンが見える範囲。白=見える、黒=隠す(任意)\n"
+            "     panel_back.png   … 開いた状態の背景(必須)\n"
+            "     panel_front.png  … 開いた状態の手前の絵(任意)\n"
+            "3. AppBoxを起動し直すと、「見た目」に増えます。\n\n"
+            "■ skin.json の例\n"
+            "  {\n"
+            "    \"name\": \"サンプル(ふせん)\",\n"
+            "    \"text\": \"#3a3220\",  \"tshadow\": \"#fffbe8\",  \"accent\": \"#d08a00\",\n"
+            "    \"closed_box\": [0.10, 0.15, 0.90, 0.85],\n"
+            "    \"panel_inset\": [0.20, 0.22, 0.15, 0.15]\n"
+            "  }\n"
+            "  text / tshadow … 開いた状態の名前の文字色と縁取り色\n"
+            "  accent         … ホバー時の輪や「+N」の色\n"
+            "  closed_box     … 閉じた状態でアイコンを並べる範囲 [左,上,右,下]。画像全体を1とした位置\n"
+            "  panel_inset    … 開いた状態の枠の内側の余白 [左,上,右,下]。1マスの大きさを1とした割合\n\n"
+            "■ ルール\n"
+            "  ・絵は箱の大きさに合わせて拡大縮小されます。縦横比が違うと歪むので、よく使う比率(3×2など)で描くと目立ちません。\n"
+            "  ・外形は、絵の透明部分から自動で決まります。透明の縁は0か1で判定され、半透明は切られます。\n"
+            "  ・読み込むのは上の名前のPNGだけ。1枚12MB・4096px以内。フォルダの外のファイルは読みません。\n"
+            "  ・色味違いは、別のフォルダとして作ります。\n"
+            "  ・他人から受け取ったスキンも、画像と skin.json だけであることを確認してから置いてください。\n"
+            "  ・見本: GitHubの skins_sample\\sample_note")
+
+
+def show_help(parent, title, text, folder=None):
+    """読むだけの説明ウィンドウ。folderがあれば、そのフォルダを開くボタンも付ける。"""
+    win = tk.Toplevel(parent)
+    win.title(title)
+    win.geometry("640x480")
+    bf = ttk.Frame(win, padding=(10, 6))
+    bf.pack(side="bottom", fill="x")
+    if folder:
+        def opn():
+            try:
+                os.makedirs(folder, exist_ok=True)
+            except OSError:
+                pass
+            launch(folder, parent=win)
+        ttk.Button(bf, text="フォルダを開く", command=opn).pack(side="left")
+    ttk.Button(bf, text="閉じる", command=win.destroy).pack(side="right")
+    body = ttk.Frame(win)
+    body.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+    sb = ttk.Scrollbar(body)
+    sb.pack(side="right", fill="y")
+    t = tk.Text(body, wrap="word", yscrollcommand=sb.set, padx=8, pady=6, relief="flat", bg="#fbfbfb",
+                font=(("Yu Gothic UI" if IS_WIN else "TkDefaultFont"), 10))
+    t.pack(side="left", fill="both", expand=True)
+    sb.config(command=t.yview)
+    t.insert("1.0", text)
+    t.config(state="disabled")
+    win.bind("<Escape>", lambda _e: win.destroy())
+    win.focus_set()
+    return win
+
+
 # ---------------------------------------------------------------- 容器
 class Box:
     def __init__(self, app, data):
@@ -3593,6 +3703,12 @@ class SettingsDialog(tk.Toplevel):
         if IS_WIN:
             ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
                 anchor="w", pady=(4, 0))
+        fh = ttk.LabelFrame(right, text="ヘルプ(読むだけ)", padding=6)
+        fh.pack(fill="x", pady=(10, 0))
+        for lab, fn, fld in (("ファイル構成", _help_files, DATA_DIR), ("アンインストールのしかた", _help_uninstall, None),
+                             ("スキン追加のルール", _help_skin, SKINS_DIR)):
+            ttk.Button(fh, text=lab, command=lambda lab=lab, fn=fn, fld=fld: show_help(self, lab, fn(), fld)).pack(
+                fill="x", pady=1)
         ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
@@ -3854,7 +3970,8 @@ class App:
                 "3. Windowsの自動起動の登録を解除する\n"
                 "4. 設定ファイルとログを削除する\n"
                 "    保存先: %s\n"
-                "5. AppBoxを終了する\n\n"
+                "5. AppBoxを終了する\n"
+                "    (自作スキンの画像フォルダがあれば、消さずに残します)\n\n"
                 "%s\n"
                 "この操作は元に戻せません(箱の見た目などの設定が消えます)。") % (
             n_items, len(self.boxes), DATA_DIR,
