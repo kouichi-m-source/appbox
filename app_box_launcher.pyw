@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.3.0"
+APP_VERSION = "0.3.1"
 
 if IS_WIN:
     DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
@@ -87,6 +87,15 @@ def log_exc(prefix=""):
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
             f.write("[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), prefix, traceback.format_exc()))
+    except Exception:
+        pass
+
+
+def log_info(msg):
+    try:
+        os.makedirs(DATA_DIR, exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as f:
+            f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
     except Exception:
         pass
 
@@ -524,6 +533,67 @@ def ask_exe_mode(root, n):
     return res["v"]
 
 
+def btn_image(kind, fg, bg, size=14):
+    """隅の小さな丸ボタン(閉じる / 設定)。拡大して描いてから縮めるので、中心がずれない。"""
+    S = 8
+    N = size * S
+    im = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    c = N / 2.0
+    d.ellipse((S * 0.6, S * 0.6, N - S * 0.6, N - S * 0.6), fill=bg + (255,), outline=fg + (255,), width=int(S * 0.9))
+    if kind == "x":
+        L = N * 0.18
+        w = int(S * 1.5)
+        d.line((c - L, c - L, c + L, c + L), fill=fg + (255,), width=w)
+        d.line((c - L, c + L, c + L, c - L), fill=fg + (255,), width=w)
+    else:
+        for k in range(8):
+            a = k * math.pi / 4
+            d.line((c + N * 0.24 * math.cos(a), c + N * 0.24 * math.sin(a),
+                    c + N * 0.35 * math.cos(a), c + N * 0.35 * math.sin(a)), fill=fg + (255,), width=int(S * 1.5))
+        r = N * 0.16
+        d.ellipse((c - r, c - r, c + r, c + r), outline=fg + (255,), width=int(S * 1.4))
+    return im.resize((size, size), LANCZOS)
+
+
+def parse_lnk_listing(text):
+    """'ショートカットのパス<TAB>指す先' の行を {指す先(正規化): [ショートカット]} にする。"""
+    out = {}
+    for line in text.splitlines():
+        if "\t" not in line:
+            continue
+        lnk, target = line.split("\t", 1)
+        lnk, target = lnk.strip(), target.strip()
+        if lnk and target:
+            out.setdefault(_norm(target), []).append(lnk)
+    return out
+
+
+def desktop_shortcut_targets():
+    """ユーザーのデスクトップにあるショートカット(.lnk)の「指す先」の一覧。"""
+    if not IS_WIN:
+        return {}
+    try:
+        script = ("[Console]::OutputEncoding=[Text.Encoding]::UTF8;"
+                  "$sh=New-Object -ComObject WScript.Shell;"
+                  "Get-ChildItem -LiteralPath $env:AB_DIR -Filter *.lnk -ErrorAction SilentlyContinue | "
+                  "ForEach-Object { $_.FullName + \"`t\" + $sh.CreateShortcut($_.FullName).TargetPath }")
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                           env=dict(os.environ, AB_DIR=desktop_dir()), creationflags=0x08000000,
+                           capture_output=True, timeout=30)
+        return parse_lnk_listing(r.stdout.decode("utf-8", "replace"))
+    except Exception:
+        log_exc("desktop_shortcut_targets")
+        return {}
+
+
+class _Ev:
+    """受け皿ウィンドウのイベントを、キャンバス上の座標に直したもの。"""
+    def __init__(self, e, ox, oy):
+        self.x, self.y = e.x + ox, e.y + oy
+        self.x_root, self.y_root = e.x_root, e.y_root
+
+
 def layout_grid(n, iw, ih):
     """整列: 全部が入る最大のアイコンサイズを探す。戻り値は([(index, cx, cy, s, rot)], 隠れる数)"""
     s, gap, cols, rows = MIN_S, 2, 1, 1
@@ -824,7 +894,7 @@ def _skin_simple(W, H, ref, v, seed, fill, kind):
 
 def _skin_line(W, H, ref, v, seed, fill, kind):
     plate = hex_rgb(v["plate"])
-    back = _plate(W, H, plate) if (fill or kind == "panel") else Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    back = _plate(W, H, plate) if fill else Image.new("RGBA", (W, H), (0, 0, 0, 0))
     acc = hex_rgb(v["accent"])
     return dict(mask=_round_mask(W, H, max(10, int(ref * 0.2))), back=back, fx=None, front=None,
                 clip=None, ring=acc, ring_k=5, accent=acc, badge=(acc, plate))
@@ -1361,7 +1431,6 @@ def _glass_overlay(W, H, box, ref):
     ld.line([(X0, Y0), (X0, Y1)], fill=(255, 255, 255, 90), width=lw * 2)
     ld.line([(X0, Y1), (X1, Y1)], fill=(0, 0, 0, 70), width=lw * 2)
     ld.line([(X1, Y0), (X1, Y1)], fill=(0, 0, 0, 50), width=lw * 2)
-    _star(ld, X0 + 0.10 * (X1 - X0), Y0 + 0.16 * (Y1 - Y0), max(5, ref * 0.07) * ss, (255, 255, 255, 235))
     mask = Image.new("L", (Wd, Hd), 0)
     ImageDraw.Draw(mask).rounded_rectangle((X0, Y0, X1, Y1), radius=int(max(2, ref * 0.03) * ss), fill=255)
     ov.putalpha(ImageChops.multiply(ov.getchannel("A"), mask))
@@ -1430,7 +1499,7 @@ def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=g
 
 
 def render_panel_bg(skin, variant, W, H, ref, seed, fill):
-    """開いた一覧の背景(枠つき)。ラインは文字が読めるよう、一覧では内側を塗る。"""
+    """開いた一覧の背景(枠つき)。ラインは、内側を塗る設定のときだけ塗る(塗らなくても下の受け皿でクリックできる)。"""
     sk = build_skin(skin, variant, W, H, ref, seed, fill, "panel")
     layer = sk["back"].copy()
     if sk["front"] is not None:
@@ -1679,6 +1748,7 @@ class Box:
         self._catcher = None
 
         c = self.canvas
+        self._pc = None
         c.bind("<ButtonPress-1>", self._press)
         c.bind("<Double-ButtonPress-1>", self._dpress)
         c.bind("<B1-Motion>", self._motion)
@@ -1686,12 +1756,7 @@ class Box:
         c.bind("<Button-3>", self._menu)
         c.bind("<Enter>", self._enter)
         c.bind("<Leave>", self._leave)
-        if HAS_DND:
-            try:
-                c.drop_target_register(DND_FILES)
-                c.dnd_bind("<<Drop>>", self._on_drop)
-            except Exception:
-                log_exc("dnd register")
+        self._dnd_register(c)
         self._rescue_offscreen()
         self.refresh()
 
@@ -1742,12 +1807,7 @@ class Box:
                             ("<B1-Motion>", self._motion), ("<ButtonRelease-1>", self._release),
                             ("<Button-3>", self._menu), ("<Enter>", self._enter), ("<Leave>", self._leave)):
                 cw.bind(seq, fn)
-            if HAS_DND:
-                try:
-                    cw.drop_target_register(DND_FILES)
-                    cw.dnd_bind("<<Drop>>", self._on_drop)
-                except Exception:
-                    log_exc("dnd register catcher")
+            self._dnd_register(cw)
             self._catcher = cw
         try:
             self._catcher.deiconify()
@@ -1883,6 +1943,8 @@ class Box:
         m.add_separator()
         m.add_command(label="AppBoxを終了", command=self.app.quit)
         m.add_separator()
+        if not HAS_DND:
+            m.add_command(label="ドラッグ&ドロップが使えません(pip install tkinterdnd2)", state="disabled")
         m.add_command(label="AppBox v%s" % APP_VERSION, state="disabled")
         self._popup(m, e.x_root, e.y_root)
 
@@ -1937,7 +1999,7 @@ class Box:
         """ドラッグ&ドロップや「追加」で来たものを、専用フォルダへ移動して入れる。"""
         have = {_norm(p) for p in self.d["items"]}
         todo, seen = [], set()
-        for p in paths:
+        for p in self._resolve_to_shortcuts([os.path.normpath(x) for x in paths]):
             p = os.path.normpath(p)
             if not os.path.lexists(p) or _norm(p) in have or _norm(p) in seen:
                 continue
@@ -2006,13 +2068,53 @@ class Box:
         if paths:
             self.import_paths(list(paths))
 
+    def _dnd_accept(self, e):
+        """ドラッグが上に来たとき、受け付ける(赤い×にしない)。コピー扱いで受ける。"""
+        acts = tuple(getattr(e, "actions", None) or ())
+        return "copy" if (not acts or "copy" in acts) else getattr(e, "action", "copy")
+
+    def _dnd_register(self, w):
+        if not HAS_DND:
+            return
+        try:
+            w.drop_target_register(DND_FILES)
+            w.dnd_bind("<<DropEnter>>", self._dnd_accept)
+            w.dnd_bind("<<DropPosition>>", self._dnd_accept)
+            w.dnd_bind("<<Drop>>", self._on_drop)
+        except Exception:
+            log_exc("dnd register")
+
     def _on_drop(self, e):
         try:
             paths = list(self.win.tk.splitlist(e.data))
+            log_info("drop: %r" % (paths,))
             # ドロップ処理の中でダイアログを出さない(落とした側のアプリを待たせない)
             self.app.root.after(60, lambda: self.import_paths(paths))
         except Exception:
             log_exc("drop")
+        return "copy"
+
+    def _resolve_to_shortcuts(self, paths):
+        """デスクトップのショートカットをドロップすると、指す先(本体)のパスで届くことがある。
+        その指す先に対応するデスクトップのショートカットがあれば、そのショートカット自体を対象にする。"""
+        if not IS_WIN:
+            return paths
+        d = desktop_dir()
+        need = [p for p in paths if not p.lower().endswith(".lnk") and not is_under(p, d)
+                and not is_under(p, BOXES_ROOT)]
+        if not need:
+            return paths
+        mapping = desktop_shortcut_targets()
+        out = []
+        for p in paths:
+            cands = mapping.get(_norm(p)) if p in need else None
+            if cands:
+                q = sorted(cands, key=str.lower)[0]
+                log_info("drop: %s -> ショートカット %s" % (p, q))
+                out.append(q)
+            else:
+                out.append(p)
+        return out
 
     def remove_index(self, i):
         """容器から外す。専用フォルダの中身はデスクトップへ出す。"""
@@ -2173,7 +2275,7 @@ class Box:
         R = {"simple": max(10, int(cell * 0.2)), "line": max(10, int(cell * 0.2)), "wood": 3,
              "tin": max(6, int(cell * 0.085)), "ice": 8,
              "bag": int(min(min(PW, PH) * 0.40, cell * 0.55))}.get(skin, 10)
-        cpos = int(max(11, R - (R - 9) * 0.7071))
+        cpos = int(max(10, R - (R - 8) * 0.7071))
         top0 = t + header
         if header:
             put_text(max(l + 4, cpos + 12), t + header // 2, self.d["name"], "w", (fam, 9, "bold"))
@@ -2193,15 +2295,10 @@ class Box:
             put_text(l + cell // 2, top0 + cell // 2, "ここへドロップ", "center", (fam, 9))
         ccx, ccy = PW - cpos, cpos          # 閉じる
         gcx, gcy = cpos, cpos               # 設定
-        cv.create_oval(ccx - 8, ccy - 8, ccx + 8, ccy + 8, fill=shd, outline=txt)
-        for sx in (-1, 1):
-            cv.create_line(ccx - 3, ccy - 3 * sx, ccx + 3, ccy + 3 * sx, fill=txt, width=2)
-        cv.create_oval(gcx - 8, gcy - 8, gcx + 8, gcy + 8, fill=shd, outline=txt)
-        for k in range(8):
-            ang = k * math.pi / 4
-            cv.create_line(gcx + 4 * math.cos(ang), gcy + 4 * math.sin(ang),
-                           gcx + 6.5 * math.cos(ang), gcy + 6.5 * math.sin(ang), fill=txt, width=2)
-        cv.create_oval(gcx - 3.5, gcy - 3.5, gcx + 3.5, gcy + 3.5, outline=txt, width=2)
+        for kind, bx_, by_ in (("x", ccx, ccy), ("gear", gcx, gcy)):
+            bi = ImageTk.PhotoImage(btn_image(kind, hex_rgb(txt), hex_rgb(shd)))
+            imgs.append(bi)
+            cv.create_image(bx_, by_, image=bi)
         self._tile_imgs = imgs
 
         st = {"hov": None, "p": None, "ghost": None, "gwin": None}
@@ -2229,10 +2326,10 @@ class Box:
             return i if i < n else None
 
         def in_close(e):
-            return abs(e.x - ccx) <= 9 and abs(e.y - ccy) <= 9
+            return abs(e.x - ccx) <= 8 and abs(e.y - ccy) <= 8
 
         def in_gear(e):
-            return abs(e.x - gcx) <= 9 and abs(e.y - gcy) <= 9
+            return abs(e.x - gcx) <= 8 and abs(e.y - gcy) <= 8
 
         def put_hl(i):
             cv.coords(hl, l + (i % cols) * cell + 3, top0 + (i // cols) * cell + 3)
@@ -2285,6 +2382,7 @@ class Box:
                 self._dragging = True
                 nx, ny = self._clamp_xy(q["px"] + dx, q["py"] + dy, p.winfo_width(), p.winfo_height())
                 p.geometry("+%d+%d" % (nx, ny))
+                place_pc(nx, ny)
             elif q["k"] == "tile":
                 if not q["moved"] and abs(e.x - q["x"]) + abs(e.y - q["y"]) < 6:
                     return
@@ -2372,12 +2470,7 @@ class Box:
         cv.bind("<B1-Motion>", on_drag)
         cv.bind("<ButtonRelease-1>", on_release)
         cv.bind("<Button-3>", on_rclick)
-        if HAS_DND:
-            try:
-                cv.drop_target_register(DND_FILES)
-                cv.dnd_bind("<<Drop>>", self._on_drop)
-            except Exception:
-                log_exc("dnd register panel")
+        self._dnd_register(cv)
 
         vx, vy, vw, vh = self._screen_box()
         x = max(vx + 8, min(self._box_rect[0], vx + vw - PW - 8))
@@ -2385,6 +2478,34 @@ class Box:
         p.geometry("+%d+%d" % (x, y))
         p.bind("<Escape>", lambda _e: self.close_panel())
         self.panel = p
+        # ラインで内側を塗らないときは、見えない受け皿を下に敷いて、内側もクリック・ドラッグ・ドロップに反応させる
+        ins = int(max(10, int(cell * 0.2)) * 0.3) + 3
+
+        def place_pc(px_, py_):
+            if self._pc is not None:
+                try:
+                    self._pc.geometry("%dx%d+%d+%d" % (max(1, PW - 2 * ins), max(1, PH - 2 * ins),
+                                                       px_ + ins, py_ + ins))
+                except tk.TclError:
+                    pass
+        if skin == "line" and not self.d.get("fill"):
+            pc = tk.Toplevel(self.app.root)
+            pc.overrideredirect(True)
+            pc.configure(bg="#808080", cursor="hand2")
+            try:
+                pc.attributes("-alpha", 0.01)
+                pc.attributes("-topmost", True)
+            except tk.TclError:
+                pass
+            for seq, fn in (("<ButtonPress-1>", on_press), ("<Double-ButtonPress-1>", on_dpress),
+                            ("<B1-Motion>", on_drag), ("<ButtonRelease-1>", on_release),
+                            ("<Button-3>", on_rclick), ("<Motion>", on_motion)):
+                pc.bind(seq, lambda e, fn=fn: fn(_Ev(e, ins, ins)))
+            pc.bind("<Leave>", on_leave)
+            self._dnd_register(pc)
+            self._pc = pc
+            place_pc(x, y)
+            p.lift()
         self._out_since = None
         self._entered = False
         self._opened_at = time.time()
@@ -2445,6 +2566,12 @@ class Box:
             self.panel = None
 
     def close_panel(self, reshow=True):
+        if self._pc is not None:
+            try:
+                self._pc.destroy()
+            except tk.TclError:
+                pass
+            self._pc = None
         if self.panel:
             try:
                 self.panel.destroy()
