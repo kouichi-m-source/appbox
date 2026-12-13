@@ -1172,6 +1172,23 @@ def _skin_ice(W, H, ref, v, seed, fill, kind):
         icpoly = _inset_poly(outer, b * 0.25)
         box = _fit_rect(icpoly, 5)
         clip = _poly_mask(W, H, icpoly)
+        # アイコンの上に、ガラスのような淡い幕と、白いハイライトの面を重ねる(面は全体の1割ほど、透けるので中身は隠れない)
+        bx0, by0, bx1, by1 = box
+        bw, bh = bx1 - bx0, by1 - by0
+        veil = Image.new("RGBA", (W, H), (255, 255, 255, 0))
+        vd = ImageDraw.Draw(veil)
+        vd.polygon(icpoly, fill=fog + (46,))
+        vg = Image.linear_gradient("L").resize((W, H), BICUBIC).point(lambda x: int(60 * (1 - x / 255.0)))
+        veil.putalpha(ImageChops.add(veil.getchannel("A"), ImageChops.multiply(vg, clip)))
+        veil = veil.filter(ImageFilter.GaussianBlur(max(1, ref * 0.012)))
+        hl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        hd = ImageDraw.Draw(hl)
+        P = [(.06, .08), (.52, .04), (.30, .34), (.06, .40)]
+        hd.polygon([(bx0 + x * bw, by0 + y * bh) for x, y in P], fill=(255, 255, 255, 92))
+        P2 = [(.58, .03), (.70, .02), (.50, .27), (.40, .29)]
+        hd.polygon([(bx0 + x * bw, by0 + y * bh) for x, y in P2], fill=(255, 255, 255, 56))
+        hl.putalpha(ImageChops.multiply(hl.getchannel("A"), clip))
+        front = Image.alpha_composite(Image.alpha_composite(front, veil), hl)
     acc = hex_rgb(v["accent"])
     return dict(mask=mask, back=back, fx=None, front=front, clip=clip, ring=None, ring_k=3,
                 accent=acc, badge=(acc, hex_rgb(v["fog"])), box=box)
@@ -1825,7 +1842,7 @@ class Box:
             return
         try:
             W, H = self.size()
-            ins = int(max(10, int(min(W, H) * 0.2)) * 0.3) + 3
+            ins = 0   # 縁の内側すべてを受け皿にする(角の丸みの外側だけ少し余る)
             cw.geometry("%dx%d+%d+%d" % (max(1, W - 2 * ins), max(1, H - 2 * ins),
                                          self.win.winfo_x() + ins, self.win.winfo_y() + ins))
             cw.attributes("-topmost", bool(self.d.get("topmost")))
@@ -1943,9 +1960,8 @@ class Box:
         m.add_separator()
         m.add_command(label="AppBoxを終了", command=self.app.quit)
         m.add_separator()
-        if not HAS_DND:
-            m.add_command(label="ドラッグ&ドロップが使えません(pip install tkinterdnd2)", state="disabled")
-        m.add_command(label="AppBox v%s" % APP_VERSION, state="disabled")
+        m.add_command(label="AppBox v%s / ドロップ受け入れ: %s" % (APP_VERSION, "有効" if HAS_DND else "無効(pip install tkinterdnd2)"),
+                      state="disabled")
         self._popup(m, e.x_root, e.y_root)
 
     def _popup(self, menu, x, y):
@@ -2479,7 +2495,7 @@ class Box:
         p.bind("<Escape>", lambda _e: self.close_panel())
         self.panel = p
         # ラインで内側を塗らないときは、見えない受け皿を下に敷いて、内側もクリック・ドラッグ・ドロップに反応させる
-        ins = int(max(10, int(cell * 0.2)) * 0.3) + 3
+        ins = 0   # 縁の内側すべてを受け皿にする
 
         def place_pc(px_, py_):
             if self._pc is not None:
@@ -2946,6 +2962,9 @@ class SettingsDialog(tk.Toplevel):
 class App:
     def __init__(self):
         self.root = TkinterDnD.Tk() if HAS_DND else tk.Tk()
+        log_info("起動 v%s / python %s / tkinterdnd2 %s / tkdnd %s" % (
+            APP_VERSION, sys.version.split()[0], "あり" if HAS_DND else "なし",
+            getattr(self.root, "TkdndVersion", None)))
         self.root.withdraw()
         self.root.title(APP_NAME)
         self.root.report_callback_exception = self._cb_exc
