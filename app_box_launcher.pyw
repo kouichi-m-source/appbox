@@ -45,9 +45,11 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.4.0"
 
-if IS_WIN:
+if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
+    DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
+elif IS_WIN:
     DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
 else:
     DATA_DIR = os.path.join(os.path.expanduser("~"), ".appbox")
@@ -816,12 +818,13 @@ SKIN_LIST = [
 OPEN_ON = [("hover", "マウスオーバー", "乗せるだけで開く"), ("click", "ワンクリック", "1回クリックで開く"),
            ("dclick", "ダブルクリック", "素早く2回クリックで開く")]
 OPEN_KEYS = [k for k, _, _ in OPEN_ON]
-PL_MODES = [("square", "正方形に近く"), ("ratio", "縦横の比率を指定"),
-            ("rows", "縦(行数)だけ固定"), ("cols", "横(列数)だけ固定")]
+PL_MODES = [("square", "正方形"), ("rows", "縦だけ固定"), ("cols", "横だけ固定")]
 PL_KEYS = [k for k, _ in PL_MODES]
-CLOSE_ON = [("button", "×ボタン・右クリックメニューからだけ(おすすめ)"), ("outside", "外をクリックしたとき"),
-            ("leave", "マウスが外れたとき")]
+CLOSE_ON = [("button", "×ボタン・右クリックメニューからだけ"), ("outside", "外をクリックしたとき"),
+            ("leave", "マウスが外れたとき")]      # 旧設定(読み込みの引き継ぎ用)
 CLOSE_KEYS = [k for k, _ in CLOSE_ON]
+CLOSE_OPTS = [("close_leave", "トレイ外にマウスが移動した時"), ("close_outside", "トレイ外をクリックしたとき"),
+              ("close_blank", "トレイ内の空白をクリックしたとき")]
 HOVER_DELAY = 220   # ms。通りすがりで開かないための待ち時間
 SKIN_KEYS = [k for k, _, _ in SKIN_LIST]
 SKIN_LABEL = {k: l for k, l, _ in SKIN_LIST}
@@ -1566,9 +1569,9 @@ def new_container(index=0):
         "topmost": False,
         "open_on": "click",
         "show_name": False,
-        "close_on": "button",
+        "close_leave": False, "close_outside": False, "close_blank": False,
         "glass": False,
-        "pl_mode": "square", "pl_rw": 4, "pl_rh": 3, "pl_n": 3,
+        "pl_mode": "square", "pl_n": 3,
         "seed": random.randrange(1, 10 ** 6),
         "items": [],
     }
@@ -1605,11 +1608,12 @@ def load_config():
             d["topmost"] = bool(c.get("topmost", False))
             d["open_on"] = c.get("open_on") if c.get("open_on") in OPEN_KEYS else "click"
             d["show_name"] = bool(c.get("show_name", False))
-            d["close_on"] = c.get("close_on") if c.get("close_on") in CLOSE_KEYS else "button"
+            old = c.get("close_on")      # 旧: 1つだけ選ぶ形式からの引き継ぎ
+            d["close_leave"] = bool(c.get("close_leave", old == "leave"))
+            d["close_outside"] = bool(c.get("close_outside", old == "outside"))
+            d["close_blank"] = bool(c.get("close_blank", False))
             d["glass"] = bool(c.get("glass", False))
             d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
-            d["pl_rw"] = _clamp(c.get("pl_rw", 4), 1, 20, 4)
-            d["pl_rh"] = _clamp(c.get("pl_rh", 3), 1, 20, 3)
             d["pl_n"] = _clamp(c.get("pl_n", 3), 1, 20, 3)
             d["seed"] = _clamp(c.get("seed", d["seed"]), 1, 10 ** 9, d["seed"])
             d["items"] = [str(p) for p in c.get("items", []) if isinstance(p, str)]
@@ -1975,6 +1979,7 @@ class Box:
         m.add_command(label="新しい容器を作る", command=self.app.new_box)
         m.add_command(label="この容器を削除", command=lambda: self.app.remove_box(self))
         m.add_separator()
+        m.add_command(label="アプリを片付ける…", command=self.app.tidy_up)
         m.add_command(label="AppBoxを終了", command=self.app.quit)
         m.add_separator()
         m.add_command(label="AppBox v%s / ドロップ受け入れ: %s" % (APP_VERSION, "有効" if HAS_DND else "無効(pip install tkinterdnd2)"),
@@ -2266,7 +2271,7 @@ class Box:
         except tk.TclError:
             pass
         try:
-            p.attributes("-topmost", True)
+            p.attributes("-topmost", bool(self.d.get("topmost")))   # 「常に手前に表示」のときだけ最前面
         except tk.TclError:
             pass
         cv = tk.Canvas(p, width=PW, height=PH, bg=KEY_HEX, highlightthickness=0, bd=0, cursor="hand2")
@@ -2382,7 +2387,16 @@ class Box:
             st["hov"] = None
             cv.itemconfigure(hl, state="hidden")
 
+        def raise_panel():
+            try:
+                if self._pc is not None:
+                    self._pc.lift()
+                p.lift()
+            except tk.TclError:
+                pass
+
         def on_press(e):
+            raise_panel()
             if in_close(e):
                 st["p"] = {"k": "close"}
                 return
@@ -2391,8 +2405,10 @@ class Box:
                 return
             i = tile_at(e)
             if i is None:
+                gx, gy = e.x - l, e.y - top0
+                blank = 0 <= gx < cols * cell and 0 <= gy < rows * cell      # 縁でもアプリでもない内側
                 st["p"] = {"k": "edge", "x": e.x_root, "y": e.y_root, "px": p.winfo_x(), "py": p.winfo_y(),
-                           "moved": False}
+                           "moved": False, "blank": blank}
             else:
                 st["p"] = {"k": "tile", "i": i, "x": e.x, "y": e.y, "moved": False}
 
@@ -2460,6 +2476,9 @@ class Box:
                 if in_gear(e):
                     self.open_settings()
             elif q["k"] == "edge":
+                if not q["moved"] and q.get("blank") and self.d.get("close_blank"):
+                    self.close_panel()
+                    return
                 if q["moved"]:
                     self.d["x"], self.d["y"] = p.winfo_x(), p.winfo_y()
                     try:
@@ -2528,7 +2547,7 @@ class Box:
             try:
                 pc.attributes("-transparentcolor", KEY_HEX)
                 pc.attributes("-alpha", 0.01)
-                pc.attributes("-topmost", True)
+                pc.attributes("-topmost", bool(self.d.get("topmost")))
             except tk.TclError:
                 pass
             for seq, fn in (("<ButtonPress-1>", on_press), ("<Double-ButtonPress-1>", on_dpress),
@@ -2561,10 +2580,9 @@ class Box:
         if not p:
             return
         try:
-            mode = self.d.get("close_on", "button")
             outside = False
             busy = self._menu_open or self._dragging
-            if mode == "outside" and not busy:
+            if self.d.get("close_outside") and not busy:
                 if IS_WIN:
                     down = (_user32.GetAsyncKeyState(0x01) & 0x8000) or (_user32.GetAsyncKeyState(0x02) & 0x8000)
                     if down:
@@ -2578,7 +2596,7 @@ class Box:
                     self._had_focus = True
                 elif self._had_focus and f is None:
                     outside = True
-            if mode == "leave" and not busy:
+            if self.d.get("close_leave") and not busy:
                 px, py = p.winfo_pointerxy()
                 in_p = (p.winfo_rootx() <= px < p.winfo_rootx() + p.winfo_width()
                         and p.winfo_rooty() <= py < p.winfo_rooty() + p.winfo_height())
@@ -2640,16 +2658,7 @@ class Box:
         d = self.d
         n = max(1, n)
         mode = d.get("pl_mode", "square")
-        if mode == "ratio":
-            target = max(1, d.get("pl_rw", 4)) / float(max(1, d.get("pl_rh", 3)))
-            best = None
-            for c in range(1, n + 1):
-                r = int(math.ceil(n / float(c)))
-                score = (abs(math.log((c / float(r)) / target)), c * r - n)
-                if best is None or score < best[0]:
-                    best = (score, c)
-            cols = best[1]
-        elif mode == "rows":
+        if mode == "rows":
             cols = int(math.ceil(n / float(max(1, d.get("pl_n", 3)))))
         elif mode == "cols":
             cols = max(1, d.get("pl_n", 3))
@@ -2696,9 +2705,9 @@ class Box:
 
 # ---------------------------------------------------------------- 設定画面
 class SettingsDialog(tk.Toplevel):
-    PRESETS = [("1×1", 1, 1), ("2×1 横長", 2, 1), ("1×2 縦長", 1, 2), ("2×2", 2, 2),
-               ("3×1 横長", 3, 1), ("1×3 縦長", 1, 3), ("4×1 横長", 4, 1), ("1×4 縦長", 1, 4),
-               ("5×1 横長", 5, 1), ("1×5 縦長", 1, 5), ("3×2", 3, 2), ("3×3", 3, 3)]
+    PRESETS = [("1×1", 1, 1), ("2×1 横長", 2, 1), ("3×1 横長", 3, 1),
+               ("1×2 縦長", 1, 2), ("2×2", 2, 2), ("3×2 横長", 3, 2),
+               ("1×3 縦長", 1, 3), ("2×3 縦長", 2, 3), ("3×3", 3, 3)]
 
     def __init__(self, box):
         super().__init__(box.app.root)
@@ -2718,27 +2727,30 @@ class SettingsDialog(tk.Toplevel):
         self.v_top = tk.BooleanVar(value=bool(d.get("topmost")))
         self.v_open = tk.StringVar(value=d.get("open_on", "click"))
         self.v_showname = tk.BooleanVar(value=bool(d.get("show_name")))
-        self.v_close = tk.StringVar(value=d.get("close_on", "button"))
+        self.v_cleave = tk.BooleanVar(value=bool(d.get("close_leave")))
+        self.v_coutside = tk.BooleanVar(value=bool(d.get("close_outside")))
+        self.v_cblank = tk.BooleanVar(value=bool(d.get("close_blank")))
+        self.v_size = tk.StringVar(value="")
         self.v_glass = tk.BooleanVar(value=bool(d.get("glass")))
         self.v_auto = tk.BooleanVar(value=autostart_get())
         self.v_plmode = tk.StringVar(value=d.get("pl_mode", "square"))
-        self.v_rw = tk.IntVar(value=d.get("pl_rw", 4))
-        self.v_rh = tk.IntVar(value=d.get("pl_rh", 3))
         self.v_pln = tk.IntVar(value=d.get("pl_n", 3))
         self.v_launch = tk.StringVar(value=box.app.cfg.get("launch", "auto"))
         self.v_cell = tk.IntVar(value=box.app.cfg["cell"])
 
+        top = ttk.Frame(self, padding=(10, 10, 10, 0))
+        top.grid(row=0, column=0, columnspan=2, sticky="we")
+        ttk.Label(top, text="名前").pack(side="left")
+        ttk.Entry(top, textvariable=self.v_name, width=22).pack(side="left", padx=(6, 12))
+        ttk.Checkbutton(top, text="箱の名前を上端に表示する", variable=self.v_showname).pack(side="left")
         left = ttk.Frame(self, padding=10)
-        left.grid(row=0, column=0, sticky="n")
+        left.grid(row=1, column=0, sticky="n")
         right = ttk.Frame(self, padding=(0, 10, 10, 10))
-        right.grid(row=0, column=1, sticky="n")
+        right.grid(row=1, column=1, sticky="n")
 
         r = 0
-        ttk.Label(left, text="名前").grid(row=r, column=0, sticky="w")
-        ttk.Entry(left, textvariable=self.v_name, width=24).grid(row=r, column=1, columnspan=2, sticky="we", pady=2)
-        r += 1
         fs = ttk.LabelFrame(left, text="並べ方", padding=6)
-        fs.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
+        fs.grid(row=r, column=0, columnspan=3, sticky="we", pady=(0, 6))
         for key, label, hint in STYLES:
             ttk.Radiobutton(fs, text="%s(%s)" % (label, hint), value=key, variable=self.v_style).pack(anchor="w")
         r += 1
@@ -2751,28 +2763,15 @@ class SettingsDialog(tk.Toplevel):
         self.cb_theme = ttk.Combobox(fk, textvariable=self.v_theme, values=variant_names(d["skin"]),
                                      state="readonly", width=12)
         self.cb_theme.grid(row=1, column=1, sticky="w", padx=4, pady=1)
-        self.cb_fill = ttk.Checkbutton(fk, text="内側を薄く塗る(見た目だけの設定。塗らなくてもクリックできます)", variable=self.v_fill)
-        self.cb_fill.grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        self.cb_glass = ttk.Checkbutton(fk, text="ガラスの蓋(閉じた状態に反射を重ねる)", variable=self.v_glass)
-        self.cb_glass.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 0))
-        r += 1
-        fz = ttk.LabelFrame(left, text="閉じた状態のサイズ(マス数)", padding=6)
-        fz.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
-        pf = ttk.Frame(fz)
-        pf.pack(fill="x")
-        for i, (label, w, h) in enumerate(self.PRESETS):
-            ttk.Button(pf, text=label, width=9, command=lambda w=w, h=h: self._preset(w, h)).grid(
-                row=i // 3, column=i % 3, padx=1, pady=1)
-        sf = ttk.Frame(fz)
-        sf.pack(fill="x", pady=(6, 0))
-        ttk.Label(sf, text="幅").pack(side="left")
-        ttk.Spinbox(sf, from_=1, to=MAX_CELLS, width=4, textvariable=self.v_w).pack(side="left", padx=(2, 10))
-        ttk.Label(sf, text="高さ").pack(side="left")
-        ttk.Spinbox(sf, from_=1, to=MAX_CELLS, width=4, textvariable=self.v_h).pack(side="left", padx=2)
-        ttk.Label(sf, text="(最大%d)" % MAX_CELLS, foreground="#666").pack(side="left", padx=6)
+        # スキン特有のオプションの行。無いスキンでも同じ高さを空けておく
+        self.opt_row = ttk.Frame(fk, height=28)
+        self.opt_row.grid(row=2, column=0, columnspan=2, sticky="we", pady=(4, 0))
+        self.opt_row.pack_propagate(False)
+        self.cb_fill = ttk.Checkbutton(self.opt_row, text="内側を薄く塗る", variable=self.v_fill)
+        self.cb_glass = ttk.Checkbutton(self.opt_row, text="ガラスの蓋(閉じた状態に反射を重ねる)", variable=self.v_glass)
         r += 1
         fo = ttk.LabelFrame(left, text="開く合図", padding=6)
-        fo.grid(row=r, column=0, columnspan=3, sticky="we", pady=2)
+        fo.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
         for key, label, hint in OPEN_ON:
             ttk.Radiobutton(fo, text="%s(%s)" % (label, hint), value=key, variable=self.v_open).pack(anchor="w")
         r += 1
@@ -2787,67 +2786,82 @@ class SettingsDialog(tk.Toplevel):
             row=r, column=0, columnspan=3, sticky="we", pady=(2, 0))
         r += 1
         ttk.Button(left, text="放り込みの配置をふり直す", command=box.reshuffle).grid(
-            row=r, column=0, columnspan=3, sticky="we", pady=(8, 0))
-
-        ttk.Label(right, text="入っているアプリ(ドラッグで順番を入れ替え)").pack(anchor="w")
-        lf = ttk.Frame(right)
+            row=r, column=0, columnspan=3, sticky="we", pady=(4, 0))
+        r += 1
+        fl = ttk.LabelFrame(left, text="入っているアプリ(ドラッグで順番を入れ替え)", padding=6)
+        fl.grid(row=r, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        lf = ttk.Frame(fl)
         lf.pack()
-        self.lb = tk.Listbox(lf, width=46, height=16, selectmode="extended", activestyle="none")
+        self.lb = tk.Listbox(lf, width=44, height=7, selectmode="extended", activestyle="none")
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.lb.yview)
         self.lb.config(yscrollcommand=sb.set)
         self.lb.pack(side="left")
         sb.pack(side="left", fill="y")
         self.lb.bind("<ButtonPress-1>", self._lb_press, add="+")
         self.lb.bind("<B1-Motion>", self._lb_drag)
-        bf = ttk.Frame(right)
+        bf = ttk.Frame(fl)
         bf.pack(fill="x", pady=(6, 0))
         ttk.Button(bf, text="追加…", width=8, command=box.add_dialog).pack(side="left", padx=1)
         ttk.Button(bf, text="フォルダ…", width=8, command=lambda: box.add_dialog(folder=True)).pack(side="left", padx=1)
         ttk.Button(bf, text="外す", width=6, command=self._remove).pack(side="left", padx=1)
         ttk.Button(bf, text="↑", width=3, command=lambda: self._move(-1)).pack(side="left", padx=1)
         ttk.Button(bf, text="↓", width=3, command=lambda: self._move(+1)).pack(side="left", padx=1)
+
+        # ---- 右: 閉じた状態のサイズ → 開いた状態 → 閉じる操作
+        fz = ttk.LabelFrame(right, text="閉じた状態のサイズ(マス数)", padding=6)
+        fz.pack(fill="x")
+        pf = ttk.Frame(fz)
+        pf.pack(fill="x")
+        for i, (label, w, h) in enumerate(self.PRESETS):
+            self._tbtn(pf, label, "%dx%d" % (w, h), self.v_size, lambda w=w, h=h: self._preset(w, h), 9).grid(
+                row=i // 3, column=i % 3, padx=1, pady=1, sticky="we")
+        sf = ttk.Frame(fz)
+        sf.pack(fill="x", pady=(6, 0))
+        ttk.Label(sf, text="幅").pack(side="left")
+        ttk.Spinbox(sf, from_=1, to=MAX_CELLS, width=4, textvariable=self.v_w).pack(side="left", padx=(2, 10))
+        ttk.Label(sf, text="高さ").pack(side="left")
+        ttk.Spinbox(sf, from_=1, to=MAX_CELLS, width=4, textvariable=self.v_h).pack(side="left", padx=2)
+        ttk.Label(sf, text="(最大%d)" % MAX_CELLS, foreground="#666").pack(side="left", padx=6)
+
         fo2 = ttk.LabelFrame(right, text="開いた状態", padding=6)
         fo2.pack(fill="x", pady=(8, 0))
-        ttk.Checkbutton(fo2, text="箱の名前を上端に表示する", variable=self.v_showname).grid(
-            row=0, column=0, columnspan=4, sticky="w")
-        ttk.Label(fo2, text="マス数の決め方").grid(row=1, column=0, columnspan=4, sticky="w", pady=(4, 0))
-        ttk.Radiobutton(fo2, text="正方形に近く", value="square", variable=self.v_plmode).grid(
-            row=2, column=0, columnspan=4, sticky="w")
-        ttk.Radiobutton(fo2, text="縦横の比率", value="ratio", variable=self.v_plmode).grid(row=3, column=0, sticky="w")
-        ttk.Spinbox(fo2, from_=1, to=20, width=3, textvariable=self.v_rw).grid(row=3, column=1)
-        ttk.Label(fo2, text=":").grid(row=3, column=2)
-        ttk.Spinbox(fo2, from_=1, to=20, width=3, textvariable=self.v_rh).grid(row=3, column=3)
-        ttk.Radiobutton(fo2, text="縦だけ固定", value="rows", variable=self.v_plmode).grid(row=4, column=0, sticky="w")
-        ttk.Radiobutton(fo2, text="横だけ固定", value="cols", variable=self.v_plmode).grid(row=5, column=0, sticky="w")
-        ttk.Spinbox(fo2, from_=1, to=20, width=3, textvariable=self.v_pln).grid(row=4, column=1, rowspan=2)
-        ttk.Label(fo2, text="マス(縦=行数 / 横=列数)").grid(row=4, column=2, columnspan=2, rowspan=2, sticky="w")
-        ttk.Label(fo2, text="閉じる操作").grid(row=10, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        for k, (val, lab) in enumerate(CLOSE_ON):
-            ttk.Radiobutton(fo2, text=lab, value=val, variable=self.v_close).grid(
-                row=11 + k, column=0, columnspan=4, sticky="w")
-        ttk.Label(fo2, text="アプリの起動(開いた状態・全容器共通)").grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        for k, (val, lab) in enumerate((("auto", "PCの設定に合わせる"), ("single", "シングルクリック"),
-                                        ("double", "ダブルクリック"))):
-            ttk.Radiobutton(fo2, text=lab, value=val, variable=self.v_launch).grid(
-                row=7 + k, column=0, columnspan=4, sticky="w")
+        ttk.Label(fo2, text="マス数の決め方").pack(anchor="w")
+        pm = ttk.Frame(fo2)
+        pm.pack(fill="x", pady=2)
+        for k, (val, lab) in enumerate(PL_MODES):
+            self._tbtn(pm, lab, val, self.v_plmode, None, 10).grid(row=0, column=k, padx=1, sticky="we")
+        pn = ttk.Frame(fo2)
+        pn.pack(fill="x", pady=(2, 0))
+        self.sp_pln = ttk.Spinbox(pn, from_=1, to=20, width=4, textvariable=self.v_pln)
+        self.sp_pln.pack(side="left")
+        self.lb_pln = ttk.Label(pn, text="")
+        self.lb_pln.pack(side="left", padx=6)
+        ttk.Label(fo2, text="アプリの起動(開いた状態・全容器共通)").pack(anchor="w", pady=(8, 0))
+        for val, lab in (("auto", "PCの設定に合わせる"), ("single", "シングルクリック"), ("double", "ダブルクリック")):
+            ttk.Radiobutton(fo2, text=lab, value=val, variable=self.v_launch).pack(anchor="w")
+
+        fc = ttk.LabelFrame(right, text="閉じる操作(複数選べます)", padding=6)
+        fc.pack(fill="x", pady=(8, 0))
+        fixed = tk.BooleanVar(value=True)
+        ttk.Checkbutton(fc, text="×ボタン・右クリックメニューから(固定)", variable=fixed, state="disabled").pack(anchor="w")
+        for var, (_k, lab) in zip((self.v_cleave, self.v_coutside, self.v_cblank), CLOSE_OPTS):
+            ttk.Checkbutton(fc, text=lab, variable=var).pack(anchor="w")
         if IS_WIN:
             ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
-                anchor="w", pady=(6, 0))
+                anchor="w", pady=(8, 0))
         ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_fill, self.v_top, self.v_cell, self.v_open,
-                  self.v_showname, self.v_plmode, self.v_rw, self.v_rh, self.v_pln, self.v_launch,
-                  self.v_close, self.v_glass, self.v_auto):
+                  self.v_showname, self.v_plmode, self.v_pln, self.v_launch,
+                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_glass, self.v_auto):
             v.trace_add("write", self._changed)
         self.reload_list()
         self._sync_options(d["skin"])
+        self._sync_size()
+        self._sync_pl()
         self._busy = False
-        try:
-            self.attributes("-topmost", True)
-        except tk.TclError:
-            pass
         self.bind("<Escape>", lambda _e: self.destroy())
         self._place_beside_box()
 
@@ -2869,16 +2883,33 @@ class SettingsDialog(tk.Toplevel):
         except tk.TclError:
             pass
 
+    @staticmethod
+    def _tbtn(parent, text, value, var, cmd, width):
+        """選んだものだけ、くぼんで色が付くボタン。"""
+        return tk.Radiobutton(parent, text=text, value=value, variable=var, indicatoron=False, width=width,
+                              selectcolor="#b9d2f3", relief="raised", offrelief="raised", overrelief="raised",
+                              bd=2, padx=2, pady=3, command=cmd)
+
     def _sync_options(self, skin):
-        """スキンに意味のある設定だけを出す(内側を塗る=ラインだけ、ガラス蓋=木箱・缶箱だけ)。"""
+        """スキンに意味のある設定だけを出す(内側を塗る=ラインだけ、ガラス蓋=木箱・缶箱だけ)。行の高さは変えない。"""
+        self.cb_fill.pack_forget()
+        self.cb_glass.pack_forget()
         if skin == "line":
-            self.cb_fill.grid()
-        else:
-            self.cb_fill.grid_remove()
-        if skin in ("wood", "tin"):
-            self.cb_glass.grid()
-        else:
-            self.cb_glass.grid_remove()
+            self.cb_fill.pack(side="left")
+        elif skin in ("wood", "tin"):
+            self.cb_glass.pack(side="left")
+
+    def _sync_size(self):
+        try:
+            key = "%dx%d" % (int(self.v_w.get()), int(self.v_h.get()))
+        except (tk.TclError, ValueError):
+            return
+        self.v_size.set(key if key in ["%dx%d" % (w, h) for _l, w, h in self.PRESETS] else "")
+
+    def _sync_pl(self):
+        mode = self.v_plmode.get()
+        self.sp_pln.configure(state="disabled" if mode == "square" else "normal")
+        self.lb_pln.configure(text={"rows": "マス(縦=行数)を固定", "cols": "マス(横=列数)を固定"}.get(mode, "(縦横が近くなるよう自動)"))
 
     def _preset(self, w, h):
         self.v_w.set(w)
@@ -2912,7 +2943,11 @@ class SettingsDialog(tk.Toplevel):
         self._sync_options(d["skin"])
         d["fill"] = bool(self.v_fill.get())
         d["glass"] = bool(self.v_glass.get())
-        d["close_on"] = self.v_close.get() if self.v_close.get() in CLOSE_KEYS else "button"
+        d["close_leave"] = bool(self.v_cleave.get())
+        d["close_outside"] = bool(self.v_coutside.get())
+        d["close_blank"] = bool(self.v_cblank.get())
+        self._sync_size()
+        self._sync_pl()
         if IS_WIN and bool(self.v_auto.get()) != autostart_get():
             autostart_set(bool(self.v_auto.get()))
         d["topmost"] = bool(self.v_top.get())
@@ -2920,8 +2955,6 @@ class SettingsDialog(tk.Toplevel):
         d["show_name"] = bool(self.v_showname.get())
         d["pl_mode"] = self.v_plmode.get() if self.v_plmode.get() in PL_KEYS else "square"
         try:
-            d["pl_rw"] = max(1, min(20, int(self.v_rw.get())))
-            d["pl_rh"] = max(1, min(20, int(self.v_rh.get())))
             d["pl_n"] = max(1, min(20, int(self.v_pln.get())))
         except (tk.TclError, ValueError):
             pass
@@ -3005,7 +3038,91 @@ class App:
         _excepthook(et, ev, tb)
 
     def save(self):
+        if getattr(self, "_tidied", False):
+            return
         save_config(self.cfg)
+
+    def tidy_up(self):
+        """アプリを片付ける: 内容を説明して確認してから、自動起動の解除・中身の返却・設定の削除をして終了する。"""
+        n_items = sum(len(b.d["items"]) for b in self.boxes)
+        win = tk.Toplevel(self.root)
+        win.title("アプリを片付ける")
+        win.resizable(False, False)
+        win.attributes("-topmost", True)
+        text = ("AppBoxを使い終えるための片付けです。次のことを、上から順に行います。\n\n"
+                "1. すべての容器の中身(いま %d 個)を、デスクトップへ戻す\n"
+                "    同じ名前があれば「(2)」のような番号を付けます。1つでも戻せなければ、ここで中止します。\n"
+                "2. 容器(%d 個)をすべて削除する\n"
+                "3. Windowsの自動起動の登録を解除する\n"
+                "4. 設定ファイルとログを削除する\n"
+                "    保存先: %s\n"
+                "5. AppBoxを終了する\n\n"
+                "AppBox本体のファイル(.exe や .pyw)は消しません。終了後に、ご自身で削除してください。\n"
+                "この操作は元に戻せません(箱の見た目などの設定が消えます)。") % (n_items, len(self.boxes), DATA_DIR)
+        ttk.Label(win, text=text, justify="left", padding=(18, 14, 18, 8)).pack()
+        bf = ttk.Frame(win, padding=(18, 0, 18, 14))
+        bf.pack(anchor="e")
+        res = {"go": False}
+
+        def go():
+            res["go"] = True
+            win.destroy()
+        ttk.Button(bf, text="キャンセル", command=win.destroy).pack(side="right", padx=4)
+        ttk.Button(bf, text="片付けを実行", command=go).pack(side="right", padx=4)
+        win.bind("<Escape>", lambda _e: win.destroy())
+        win.grab_set()
+        self.root.wait_window(win)
+        if not res["go"]:
+            return
+        fails = []
+        for b in list(self.boxes):
+            fails += b.release_all()
+            b.changed()
+        if fails:
+            messagebox.showwarning(APP_NAME, "デスクトップへ戻せないものがあるため、片付けを中止しました。\n\n" + "\n".join(
+                "%s\n  (%s)" % (os.path.basename(pth), e) for pth, e in fails[:5]))
+            return
+        for b in list(self.boxes):
+            try:
+                b.destroy()
+            except Exception:
+                log_exc("tidy destroy")
+        self.boxes.clear()
+        self.cfg["containers"] = []
+        self._tidied = True
+        if IS_WIN:
+            try:
+                autostart_set(False)
+            except Exception:
+                log_exc("tidy autostart")
+        left = []
+        try:
+            if os.path.isdir(BOXES_ROOT):
+                for name in os.listdir(BOXES_ROOT):
+                    try:
+                        os.rmdir(os.path.join(BOXES_ROOT, name))
+                    except OSError:
+                        left.append(os.path.join(BOXES_ROOT, name))
+                try:
+                    os.rmdir(BOXES_ROOT)
+                except OSError:
+                    pass
+            for f in (CONFIG_PATH, LOG_PATH):
+                try:
+                    os.remove(f)
+                except FileNotFoundError:
+                    pass
+            try:
+                os.rmdir(DATA_DIR)
+            except OSError:
+                pass
+        except Exception:
+            log_exc("tidy files")
+        msg = "片付けが終わりました。AppBoxを終了します。\nAppBox本体のファイルは、ご自身で削除してください。"
+        if left:
+            msg += "\n\n中身が残っていたため消さなかった場所:\n" + "\n".join(left[:5])
+        messagebox.showinfo(APP_NAME, msg)
+        self.quit()
 
     def new_box(self):
         d = new_container(len(self.boxes))
@@ -3087,6 +3204,7 @@ class App:
                                     fill=((120, 200, 160), (240, 190, 90), (240, 130, 130), (140, 170, 240))[k] + (255,))
             menu = pystray.Menu(
                 pystray.MenuItem("新しい容器を作る", lambda *a: self.root.after(0, self.new_box)),
+                pystray.MenuItem("アプリを片付ける…", lambda *a: self.root.after(0, self.tidy_up)),
                 pystray.MenuItem("終了", lambda *a: self.root.after(0, self.quit)))
             self.tray = pystray.Icon(APP_NAME, im, APP_NAME, menu)
             self.tray.run_detached()
@@ -3105,6 +3223,7 @@ class App:
             bf = ttk.Frame(w, padding=(12, 0, 12, 14))
             bf.pack()
             ttk.Button(bf, text="新しい容器を作る", command=self.new_box).pack(side="left", padx=4)
+            ttk.Button(bf, text="アプリを片付ける…", command=self.tidy_up).pack(side="left", padx=4)
             ttk.Button(bf, text="終了", command=self.quit).pack(side="left", padx=4)
             w.protocol("WM_DELETE_WINDOW", self.quit)
             self._empty = w
@@ -3147,6 +3266,13 @@ def _single_instance():
 
 def main():
     if not _single_instance():
+        try:
+            r = tk.Tk()
+            r.withdraw()
+            messagebox.showinfo(APP_NAME, "AppBoxはすでに起動しています。\n箱が見えないときは、タスクトレイのAppBoxのアイコンから操作できます。")
+            r.destroy()
+        except Exception:
+            pass
         return
     try:
         App().run()
