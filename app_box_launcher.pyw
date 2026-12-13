@@ -535,6 +535,60 @@ def ask_exe_mode(root, n):
     return res["v"]
 
 
+def app_icon_image(size=256):
+    S = 4
+    N = 512 * S
+    k = N / 512.0
+    im = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    P = lambda pts: [(x * k, y * k) for x, y in pts]
+    T, R, B, L = (256, 120), (448, 215), (256, 310), (64, 215)
+    D = 160
+    Rb, Bb, Lb = (R[0], R[1] + D), (B[0], B[1] + D), (L[0], L[1] + D)
+    # 外側の影
+    sh = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+    ImageDraw.Draw(sh).polygon(P([L, B, R, Rb, Bb, Lb]), fill=(0, 0, 0, 90))
+    sh = sh.filter(ImageFilter.GaussianBlur(10 * k)).transform((N, N), Image.AFFINE, (1, 0, 0, 0, 1, -14 * k))
+    im.alpha_composite(sh)
+    d = ImageDraw.Draw(im)
+    # 内側(奥の壁と底)
+    d.polygon(P([L, T, R, B]), fill=(92, 58, 34, 255))
+    d.polygon(P([L, T, (256, 215), (64, 330 - 115 + 0)]), fill=(92, 58, 34, 0))
+    # 奥の壁の陰影
+    d.polygon(P([L, T, (256, 215)]), fill=(104, 67, 40, 255))
+    d.polygon(P([T, R, (256, 215)]), fill=(80, 49, 28, 255))
+    d.line(P([L, T, R]), fill=(120, 76, 42, 255), width=int(6 * k), joint="curve")
+    # 中のアプリ(タイル)
+    def tile(x0, y0, x1, y1, col):
+        t = Image.new("RGBA", (N, N), (0, 0, 0, 0))
+        td = ImageDraw.Draw(t)
+        td.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], radius=22 * k, fill=col + (255,))
+        lt = tuple(int(c + (255 - c) * 0.28) for c in col) + (255,)
+        td.rounded_rectangle([x0 * k, y0 * k, x1 * k, (y0 + (y1 - y0) * 0.5) * k], radius=22 * k, fill=lt)
+        td.rectangle([x0 * k, (y0 + (y1 - y0) * 0.35) * k, x1 * k, (y0 + (y1 - y0) * 0.5) * k], fill=lt)
+        td.rounded_rectangle([x0 * k, (y0 + (y1 - y0) * 0.5) * k, x1 * k, y1 * k], radius=22 * k, fill=col + (255,))
+        td.rectangle([x0 * k, (y0 + (y1 - y0) * 0.5) * k, x1 * k, (y0 + (y1 - y0) * 0.65) * k], fill=col + (255,))
+        td.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], radius=22 * k, outline=tuple(int(c * 0.7) for c in col) + (255,), width=int(3 * k))
+        im.alpha_composite(t)
+    tile(104, 92, 206, 196, (120, 160, 238))
+    tile(300, 98, 402, 202, (120, 200, 150))
+    tile(200, 52, 306, 160, (244, 186, 80))
+    d = ImageDraw.Draw(im)
+    # 手前の面
+    d.polygon(P([L, B, Bb, Lb]), fill=(196, 138, 80, 255))
+    d.polygon(P([B, R, Rb, Bb]), fill=(160, 106, 58, 255))
+    # 木目の線
+    for i in (1, 2):
+        y = D * i / 3.0
+        d.line(P([(L[0], L[1] + y), (B[0], B[1] + y)]), fill=(168, 112, 62, 255), width=int(3 * k))
+        d.line(P([(B[0], B[1] + y), (R[0], R[1] + y)]), fill=(130, 84, 44, 255), width=int(3 * k))
+    # 縁(手前のふち)
+    d.line(P([L, B, R]), fill=(236, 186, 124, 255), width=int(9 * k), joint="curve")
+    d.line(P([B, Bb]), fill=(118, 76, 40, 255), width=int(4 * k))
+    d.line(P([L, Lb, Bb, Rb, R]), fill=(104, 66, 34, 255), width=int(5 * k), joint="curve")
+    return im.resize((size, size), Image.LANCZOS)
+
+
 def btn_image(kind, fg, bg, size=14):
     """隅の小さな丸ボタン(閉じる / 設定)。拡大して描いてから縮めるので、中心がずれない。"""
     S = 8
@@ -600,6 +654,53 @@ def catcher_shape(cw, w, h, R):
     pts = _rr_path(0, 0, max(2, w - 1), max(2, h - 1), R, 3)
     cv.create_polygon(pts, fill="#808080", outline="#808080")
     return cv
+
+
+class RoundButton(tk.Canvas):
+    """角の丸い、少し大きめのボタン(上が明るい光沢つき)。"""
+    def __init__(self, parent, text, command, width=320, height=38, base=(96, 140, 214), family=None):
+        super().__init__(parent, width=width, height=height, highlightthickness=0, bd=0, cursor="hand2")
+        self._cmd, self._bw, self._bh = command, width, height
+        self._imgs = {}
+        for st, k in (("n", 1.0), ("h", 1.12), ("p", 0.86)):
+            c = tuple(min(255, int(v * k)) for v in base)
+            self._imgs[st] = ImageTk.PhotoImage(self._render(c))
+        try:
+            bg = ttk.Style().lookup("TFrame", "background") or "#f0f0f0"
+            self.configure(bg=bg)
+        except tk.TclError:
+            pass
+        self._img = self.create_image(0, 0, anchor="nw", image=self._imgs["n"])
+        self.create_text(width // 2, height // 2, text=text, fill="white", font=(family or "TkDefaultFont", 10, "bold"))
+        self.bind("<Enter>", lambda _e: self.itemconfigure(self._img, image=self._imgs["h"]))
+        self.bind("<Leave>", lambda _e: self.itemconfigure(self._img, image=self._imgs["n"]))
+        self.bind("<ButtonPress-1>", lambda _e: self.itemconfigure(self._img, image=self._imgs["p"]))
+        self.bind("<ButtonRelease-1>", self._up)
+
+    def _render(self, c):
+        S = 3
+        W, H = self._bw * S, self._bh * S
+        im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        g = Image.new("RGBA", (W, H))
+        gd = ImageDraw.Draw(g)
+        for y in range(H):
+            t = y / float(H - 1)
+            f = 1.18 - 0.36 * t
+            gd.line([(0, y), (W, y)], fill=tuple(min(255, int(v * f)) for v in c) + (255,))
+        m = Image.new("L", (W, H), 0)
+        ImageDraw.Draw(m).rounded_rectangle((S, S, W - S - 1, H - S - 1), radius=int(H * 0.46), fill=255)
+        im.paste(g, (0, 0), m)
+        hl = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(hl).rounded_rectangle((S * 4, S * 2, W - S * 4, int(H * 0.46)), radius=int(H * 0.3), fill=(255, 255, 255, 46))
+        im.alpha_composite(hl)
+        ImageDraw.Draw(im).rounded_rectangle((S, S, W - S - 1, H - S - 1), radius=int(H * 0.46),
+                                             outline=tuple(int(v * 0.7) for v in c) + (255,), width=S)
+        return im.resize((self._bw, self._bh), LANCZOS)
+
+    def _up(self, e):
+        self.itemconfigure(self._img, image=self._imgs["n"])
+        if 0 <= e.x < self._bw and 0 <= e.y < self._bh:
+            self._cmd()
 
 
 class _Ev:
@@ -2749,6 +2850,9 @@ class SettingsDialog(tk.Toplevel):
         right.grid(row=1, column=1, sticky="n")
 
         r = 0
+        RoundButton(left, "放り込みの配置をふり直す", box.reshuffle, width=330, height=38,
+                    family=box.app.ui_family).grid(row=r, column=0, columnspan=3, pady=(0, 8))
+        r += 1
         fs = ttk.LabelFrame(left, text="並べ方", padding=6)
         fs.grid(row=r, column=0, columnspan=3, sticky="we", pady=(0, 6))
         for key, label, hint in STYLES:
@@ -2774,19 +2878,6 @@ class SettingsDialog(tk.Toplevel):
         fo.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
         for key, label, hint in OPEN_ON:
             ttk.Radiobutton(fo, text="%s(%s)" % (label, hint), value=key, variable=self.v_open).pack(anchor="w")
-        r += 1
-        ttk.Checkbutton(left, text="常に手前に表示", variable=self.v_top).grid(
-            row=r, column=0, columnspan=3, sticky="w", pady=2)
-        r += 1
-        ttk.Label(left, text="1マスの大きさ(px・全容器共通)").grid(row=r, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        ttk.Spinbox(left, from_=56, to=200, increment=8, width=5, textvariable=self.v_cell).grid(
-            row=r, column=2, sticky="w", pady=(6, 0))
-        r += 1
-        ttk.Button(left, text="デスクトップのアイコン間隔に合わせる", command=self._fit_desktop).grid(
-            row=r, column=0, columnspan=3, sticky="we", pady=(2, 0))
-        r += 1
-        ttk.Button(left, text="放り込みの配置をふり直す", command=box.reshuffle).grid(
-            row=r, column=0, columnspan=3, sticky="we", pady=(4, 0))
         r += 1
         fl = ttk.LabelFrame(left, text="入っているアプリ(ドラッグで順番を入れ替え)", padding=6)
         fl.grid(row=r, column=0, columnspan=3, sticky="we", pady=(8, 0))
@@ -2846,9 +2937,16 @@ class SettingsDialog(tk.Toplevel):
         ttk.Checkbutton(fc, text="×ボタン・右クリックメニューから(固定)", variable=fixed, state="disabled").pack(anchor="w")
         for var, (_k, lab) in zip((self.v_cleave, self.v_coutside, self.v_cblank), CLOSE_OPTS):
             ttk.Checkbutton(fc, text=lab, variable=var).pack(anchor="w")
+        fc2 = ttk.Frame(right)
+        fc2.pack(fill="x", pady=(8, 0))
+        ttk.Label(fc2, text="1マスの大きさ(px・全容器共通)").pack(side="left")
+        ttk.Spinbox(fc2, from_=56, to=200, increment=8, width=5, textvariable=self.v_cell).pack(side="left", padx=6)
+        ttk.Button(right, text="デスクトップのアイコン間隔に合わせる", command=self._fit_desktop).pack(
+            fill="x", pady=(4, 0))
+        ttk.Checkbutton(right, text="常に手前に表示", variable=self.v_top).pack(anchor="w", pady=(10, 0))
         if IS_WIN:
             ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
-                anchor="w", pady=(8, 0))
+                anchor="w", pady=(4, 0))
         ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
@@ -3196,12 +3294,7 @@ class App:
         except Exception:
             return
         try:
-            im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-            d = ImageDraw.Draw(im)
-            d.rounded_rectangle((4, 4, 59, 59), radius=12, fill=(52, 70, 100, 255))
-            for k, (cx, cy) in enumerate(((20, 20), (44, 20), (20, 44), (44, 44))):
-                d.rounded_rectangle((cx - 8, cy - 8, cx + 8, cy + 8), radius=4,
-                                    fill=((120, 200, 160), (240, 190, 90), (240, 130, 130), (140, 170, 240))[k] + (255,))
+            im = app_icon_image(64)
             menu = pystray.Menu(
                 pystray.MenuItem("新しい容器を作る", lambda *a: self.root.after(0, self.new_box)),
                 pystray.MenuItem("アプリを片付ける…", lambda *a: self.root.after(0, self.tidy_up)),
