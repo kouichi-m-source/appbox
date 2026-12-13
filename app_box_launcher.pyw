@@ -428,134 +428,6 @@ def desktop_cell_px():
         return None
 
 
-def _desktop_listview():
-    """デスクトップのアイコン一覧(SysListView32)のウィンドウハンドル。無ければNone。"""
-    from ctypes import wintypes
-    u = ctypes.windll.user32
-    find = u.FindWindowW
-    find.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-    find.restype = ctypes.c_void_p
-    finde = u.FindWindowExW
-    finde.argtypes = [ctypes.c_void_p, ctypes.c_void_p, wintypes.LPCWSTR, wintypes.LPCWSTR]
-    finde.restype = ctypes.c_void_p
-    dv = finde(find("Progman", None), None, "SHELLDLL_DefView", None)
-    if not dv:
-        w = None
-        while True:
-            w = finde(None, w, "WorkerW", None)
-            if not w:
-                break
-            dv = finde(w, None, "SHELLDLL_DefView", None)
-            if dv:
-                break
-    return finde(dv, None, "SysListView32", None) if dv else None
-
-
-def desktop_icon_positions():
-    """デスクトップの各アイコンの {表示名: (x, y)} (画面座標、アイコン枠の左上)。取れなければ{}。
-    エクスプローラーのメモリを読むため、Windows専用で、PythonもExplorerも64bitのときだけ動く。"""
-    if not IS_WIN or sys.maxsize <= 2 ** 32:
-        return {}
-    hp = buf = None
-    k = None
-    try:
-        from ctypes import wintypes
-        u, k = ctypes.windll.user32, ctypes.windll.kernel32
-        lv = _desktop_listview()
-        if not lv:
-            return {}
-        send = u.SendMessageW
-        send.argtypes = [ctypes.c_void_p, wintypes.UINT, ctypes.c_size_t, ctypes.c_void_p]
-        send.restype = ctypes.c_ssize_t
-        count = send(lv, 0x1004, 0, None)                      # LVM_GETITEMCOUNT
-        if count <= 0 or count > 5000:
-            return {}
-        pid = wintypes.DWORD()
-        u.GetWindowThreadProcessId(ctypes.c_void_p(lv), ctypes.byref(pid))
-        k.OpenProcess.restype = ctypes.c_void_p
-        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
-        hp = k.OpenProcess(0x0008 | 0x0010 | 0x0020 | 0x0400, False, pid.value)
-        if not hp:
-            return {}
-        k.VirtualAllocEx.restype = ctypes.c_void_p
-        k.VirtualAllocEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, wintypes.DWORD, wintypes.DWORD]
-        buf = k.VirtualAllocEx(hp, None, 4096, 0x3000, 0x04)
-        if not buf:
-            return {}
-        k.WriteProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
-                                         ctypes.c_void_p]
-        k.ReadProcessMemory.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
-                                        ctypes.c_void_p]
-
-        class LVITEMW(ctypes.Structure):
-            _fields_ = [("mask", ctypes.c_uint), ("iItem", ctypes.c_int), ("iSubItem", ctypes.c_int),
-                        ("state", ctypes.c_uint), ("stateMask", ctypes.c_uint), ("pszText", ctypes.c_void_p),
-                        ("cchTextMax", ctypes.c_int), ("iImage", ctypes.c_int), ("lParam", ctypes.c_ssize_t),
-                        ("pad", ctypes.c_ubyte * 64)]
-        TXT, PT = buf + 1024, buf + 3072
-        out = {}
-        for i in range(count):
-            it = LVITEMW()
-            it.mask, it.iItem, it.iSubItem = 0x0001, i, 0       # LVIF_TEXT
-            it.pszText, it.cchTextMax = TXT, 260
-            k.WriteProcessMemory(hp, ctypes.c_void_p(buf), ctypes.byref(it), ctypes.sizeof(it), None)
-            n = send(lv, 0x1073, i, ctypes.c_void_p(buf))      # LVM_GETITEMTEXTW
-            if n <= 0:
-                continue
-            tb = ctypes.create_unicode_buffer(262)
-            k.ReadProcessMemory(hp, ctypes.c_void_p(TXT), tb, 520, None)
-            send(lv, 0x1010, i, ctypes.c_void_p(PT))           # LVM_GETITEMPOSITION
-            pt = wintypes.POINT()
-            k.ReadProcessMemory(hp, ctypes.c_void_p(PT), ctypes.byref(pt), ctypes.sizeof(pt), None)
-            u.ClientToScreen(ctypes.c_void_p(lv), ctypes.byref(pt))
-            out[tb.value] = (pt.x, pt.y)
-        return out
-    except Exception:
-        log_exc("desktop_icon_positions")
-        return {}
-    finally:
-        try:
-            if k is not None and hp:
-                if buf:
-                    k.VirtualFreeEx(ctypes.c_void_p(hp), ctypes.c_void_p(buf), 0, 0x8000)
-                k.CloseHandle(ctypes.c_void_p(hp))
-        except Exception:
-            pass
-
-
-def own_icon_names():
-    """デスクトップ上の、このアプリのアイコンの名前の候補(小文字)。"""
-    names = {"appbox"}
-    for pth in (sys.executable if getattr(sys, "frozen", False) else None, os.path.abspath(sys.argv[0] or "")):
-        if pth:
-            names.add(os.path.splitext(os.path.basename(pth))[0].lower())
-    try:
-        if getattr(sys, "frozen", False):
-            for lnk in desktop_shortcut_targets().get(_norm(sys.executable), []):
-                names.add(os.path.splitext(os.path.basename(lnk))[0].lower())
-    except Exception:
-        pass
-    return names
-
-
-def match_own_icon(positions, names):
-    """{表示名: (x,y)} から、自分のアイコンを探して (名前, (x,y)) を返す。無ければNone。"""
-    def clean(t):
-        t = t.strip().lower()
-        for suf in (" - ショートカット", " - shortcut", ".lnk", ".exe", ".pyw"):
-            if t.endswith(suf):
-                t = t[: -len(suf)].strip()
-        return t
-    best = None
-    for name in sorted(positions, key=str.lower):
-        c = clean(name)
-        if c in names:
-            return name, positions[name]
-        if best is None and "appbox" in c:
-            best = (name, positions[name])
-    return best
-
-
 def system_double_click():
     """Windowsの「ダブルクリックで開く」設定ならTrue(シングルクリック設定ならFalse)。"""
     if not IS_WIN:
@@ -1830,13 +1702,12 @@ def _clamp(v, lo, hi, default):
 
 
 def load_config():
-    cfg = {"cell": 96, "launch": "auto", "cover_icon": False, "containers": []}
+    cfg = {"cell": 96, "launch": "auto", "containers": []}
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             raw = json.load(f)
         cfg["cell"] = _clamp(raw.get("cell", 96), 56, 200, 96)
         cfg["launch"] = raw.get("launch") if raw.get("launch") in ("auto", "single", "double") else "auto"
-        cfg["cover_icon"] = bool(raw.get("cover_icon", False))
         for i, c in enumerate(raw.get("containers", [])):
             d = new_container(i)
             d["id"] = str(c.get("id", d["id"]))
@@ -2984,7 +2855,6 @@ class SettingsDialog(tk.Toplevel):
         self.v_size = tk.StringVar(value="")
         self.v_glass = tk.BooleanVar(value=bool(d.get("glass")))
         self.v_auto = tk.BooleanVar(value=autostart_get())
-        self.v_cover = tk.BooleanVar(value=bool(box.app.cfg.get("cover_icon")))
         self.v_plmode = tk.StringVar(value=d.get("pl_mode", "square"))
         self.v_pln = tk.IntVar(value=d.get("pl_n", 3))
         self.v_launch = tk.StringVar(value=box.app.cfg.get("launch", "auto"))
@@ -3098,15 +2968,13 @@ class SettingsDialog(tk.Toplevel):
         if IS_WIN:
             ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
                 anchor="w", pady=(4, 0))
-            ttk.Checkbutton(right, text="起動したら、デスクトップのAppBoxのアイコンの上に1つ目の箱を重ねる",
-                            variable=self.v_cover).pack(anchor="w", pady=(4, 0))
         ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_fill, self.v_top, self.v_cell, self.v_open,
                   self.v_showname, self.v_plmode, self.v_pln, self.v_launch,
-                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_glass, self.v_auto, self.v_cover):
+                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_glass, self.v_auto):
             v.trace_add("write", self._changed)
         self.reload_list()
         self._sync_options(d["skin"])
@@ -3199,10 +3067,6 @@ class SettingsDialog(tk.Toplevel):
         d["close_blank"] = bool(self.v_cblank.get())
         self._sync_size()
         self._sync_pl()
-        if bool(self.v_cover.get()) != bool(self.box.app.cfg.get("cover_icon")):
-            self.box.app.cfg["cover_icon"] = bool(self.v_cover.get())
-            if self.v_cover.get():
-                self.box.app.root.after(100, self.box.app.cover_icon)
         if IS_WIN and bool(self.v_auto.get()) != autostart_get():
             autostart_set(bool(self.v_auto.get()))
         d["topmost"] = bool(self.v_top.get())
@@ -3289,34 +3153,6 @@ class App:
         autostart_refresh()
         self.start_tray()
         self._update_empty()
-        if self.cfg.get("cover_icon"):
-            self.root.after(700, self.cover_icon)
-
-    def cover_icon(self):
-        """デスクトップにあるこのアプリのアイコンの位置へ、1つ目の箱を重ねる(終了すれば箱が消えて、アイコンが見える)。"""
-        if not self.boxes:
-            return False
-        try:
-            pos = desktop_icon_positions()
-            hit = match_own_icon(pos, own_icon_names())
-            log_info("アイコン検出: %s / 一覧 %d 件" % (hit[0] if hit else "なし", len(pos)))
-            if not hit:
-                return False
-            b = self.boxes[0]
-            b.close_panel(reshow=False)
-            b.d["x"], b.d["y"] = int(hit[1][0]), int(hit[1][1])
-            b.win.geometry("+%d+%d" % (b.d["x"], b.d["y"]))
-            b._rescue_offscreen()
-            b.refresh()
-            try:
-                b.win.deiconify()
-                b.win.lift()
-            except tk.TclError:
-                pass
-            return True
-        except Exception:
-            log_exc("cover_icon")
-            return False
 
     def _cb_exc(self, et, ev, tb):
         _excepthook(et, ev, tb)
