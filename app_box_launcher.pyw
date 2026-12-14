@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.8.0"
+APP_VERSION = "0.9.0"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -931,7 +931,7 @@ SKIN_LIST = [
     ("ice", "クリスタル", "氷・琥珀・翡翠の角ばった結晶"),
     ("bag", "布袋", "波打つ口の巾着袋"),
     ("chest", "宝箱", "蓋が少し開いた金属・木の箱"),
-    ("carton", "段ボール箱", "蓋を1〜4枚閉じた段ボール"),
+    ("carton", "段ボール箱", "蓋を0〜4枚閉じた段ボール"),
     ("pbag", "紙袋", "口が波状に切れた紙袋"),
 ]
 OPEN_ON = [("hover", "マウスオーバー", "乗せるだけで開く"), ("click", "ワンクリック", "1回クリックで開く"),
@@ -985,7 +985,11 @@ VARIANTS = {
                      side="#623e22", wood=True, text="#fbf0e0", tshadow="#1c1008", accent="#e8c488"),
     },
     "carton": {"ふつう": dict(text="#fff4e2", tshadow="#2a1a08", accent="#ffd890")},
-    "pbag": {"ふつう": dict(text="#fff4e2", tshadow="#2a1a08", accent="#ffd890")},
+    "pbag": {"ふつう": dict(text="#fff4e2", tshadow="#2a1a08", accent="#ffd890"),
+             "白": dict(pk="#ece9e0", pk_l="#faf8f2", pk_d="#8a8478", in0="#cfcabd", in1="#e6e2d6", fr0="#f6f3ea",
+                       fr1="#dcd7ca", text="#3a342a", tshadow="#fffaf0", accent="#b8a888"),
+             "濃い茶": dict(pk="#6e4a2c", pk_l="#8c6240", pk_d="#33200f", in0="#472c18", in1="#5e3e24", fr0="#7e5634",
+                         fr1="#684526", text="#fff0dc", tshadow="#180c04", accent="#e0b070")},
     "bag": {
         "生成り紺": dict(cloth="#d6bf94", rope="#36426c", lining="#2e385c", text="#fbf5e6", tshadow="#0a1020",
                       accent="#f0d9a0"),
@@ -1036,7 +1040,7 @@ def skin_insets(skin, ref, extra=0):
         p = max(8, int(ref * 0.10)) + extra
         return p, p, p, p
     if skin == "carton":
-        p = max(8, int(ref * 0.14)) + extra
+        p = _carton_p(ref) - 10 + extra
         return p, p, p, p
     if skin == "pbag":
         p = max(8, int(ref * 0.14)) + extra
@@ -1661,28 +1665,56 @@ def _skin_chest(W, H, ref, v, seed, fill, kind, opt=None):
 
 
 # ---------------- 段ボール箱 ----------------
+KR_OL = (96, 58, 28)      # 段ボールの輪郭線(参考画像の濃い茶)
+
+
+def _carton_p(ref):
+    return max(10, int(ref * 0.22)) + 10
+
+
+def _carton_walls(B, ox0, oy0, ox1, oy1, wl):
+    """開口の内側: 4枚の壁(台形)と底。上の壁がいちばん暗く、手前の壁がいちばん明るい。"""
+    fl = (ox0 + wl, oy0 + wl, ox1 - wl, oy1 - wl)
+    cols = {"T": (150, 104, 58), "L": (166, 118, 68), "R": (160, 112, 64), "B": (190, 142, 88)}
+    polys = {"T": [(ox0, oy0), (ox1, oy0), (fl[2], fl[1]), (fl[0], fl[1])],
+             "L": [(ox0, oy0), (fl[0], fl[1]), (fl[0], fl[3]), (ox0, oy1)],
+             "R": [(ox1, oy0), (ox1, oy1), (fl[2], fl[3]), (fl[2], fl[1])],
+             "B": [(ox0, oy1), (fl[0], fl[3]), (fl[2], fl[3]), (ox1, oy1)]}
+    for k_ in ("T", "L", "R", "B"):
+        B.poly(polys[k_], cols[k_] + (255,), KR_OL + (255,), 1)
+    B.gmask(B.mask_rect(fl), (178, 130, 80), (156, 110, 64), fl)
+    B.rect(fl, None, KR_OL + (255,), 1)
+    return fl
+
+
 def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
     acc = hex_rgb(v["accent"])
     if kind == "panel":
+        # 参考: 4枚の蓋が外へ倒れ、内側の壁が台形に見える。蓋は先端がやや広がる
         B = _Cv(W, H)
-        p = int(max(8, int(ref * 0.14)) + 10)
-        mg, lip = max(3, int(p * 0.45)), max(3, int(p * 0.35))
+        p = _carton_p(ref)
+        mg, lip = max(5, int(p * 0.58)), max(4, int(p * 0.42))
         X0, Y0, X1, Y1 = mg, mg, W - mg, H - mg
-        for poly_ in ([(X0, Y0), (X1, Y0), (X1 - 5, 2), (X0 + 5, 2)], [(X0, Y1), (X1, Y1), (X1 - 5, H - 2), (X0 + 5, H - 2)],
-                      [(X0, Y0), (X0, Y1), (2, Y1 - 5), (2, Y0 + 5)], [(X1, Y0), (X1, Y1), (W - 2, Y1 - 5), (W - 2, Y0 + 5)]):
-            B.poly(poly_, KR_L + (255,), KR_D + (255,), 1)
-        B.rrect((X0, Y0, X1, Y1), 3, fill=KR + (255,), outline=KR_D + (255,), width=1)
-        ox0, oy0, ox1, oy1 = X0 + lip, Y0 + lip, X1 - lip, Y1 - lip
-        B.gmask(B.mask_rect((ox0, oy0, ox1, oy1)), (150, 108, 62), (128, 90, 50), (ox0, oy0, ox1, oy1))
-        B.rect((ox0, oy0, ox1, oy0 + 3), (0, 0, 0, 70))
-        B.rect((ox0, oy0, ox0 + 3, oy1), (0, 0, 0, 50))
+        fa = max(1.0, mg * 0.45)
+        flaps = [("L", [(X0, Y0), (X0, Y1), (2, Y1 + fa), (2, Y0 - fa)], (222, 176, 116)),
+                 ("R", [(X1, Y0), (X1, Y1), (W - 2, Y1 + fa), (W - 2, Y0 - fa)], (234, 192, 138)),
+                 ("T", [(X0, Y0), (X1, Y0), (X1 + fa, 2), (X0 - fa, 2)], (206, 158, 94)),
+                 ("B", [(X0, Y1), (X1, Y1), (X1 + fa, H - 2), (X0 - fa, H - 2)], (230, 184, 126))]
+        for nm, pl, col in flaps:
+            B.poly(pl, col + (255,), KR_OL + (255,), 1)
+            (xa, ya), (xb, yb) = pl[3], pl[2]
+            if nm in ("T", "B"):
+                B.line([(xa + 2, ya + (2 if nm == "T" else -2)), (xb - 2, yb + (2 if nm == "T" else -2))], (255, 236, 196, 150), 1)
+            else:
+                B.line([(xa + (2 if nm == "L" else -2), ya + 2), (xb + (2 if nm == "L" else -2), yb - 2)], (255, 236, 196, 150), 1)
+        _carton_walls(B, X0, Y0, X1, Y1, lip)
         back = B.done()
         d = _skin_dict(back, None, None, None, acc, (128, 90, 50))
         d["mask"] = _thr(back.getchannel("A"))
         return d
     n = 2
     if opt:
-        n = max(1, min(4, int(opt.get("carton_flaps", 2))))
+        n = max(0, min(4, int(opt.get("carton_flaps", 2))))
     dx, dy, mg = int(W * 0.07), int(H * 0.07), 7
     X0, Y0, X1, Y1 = mg, mg, W - mg - dx, H - mg - dy
     wall = 6
@@ -1692,26 +1724,37 @@ def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
     fd = Sd / 2.0 + wall
     order = ["L", "T", "R", "B"]
     closed = order[:n]
+    if n == 3:
+        closed = ["L", "T", "R"]
     B, F = _Cv(W, H), _Cv(W, H)
-    B.poly([(X1, Y0), (X1 + dx, Y0 + dy), (X1 + dx, Y1 + dy), (X1, Y1)], KR_D + (255,), KR_D + (255,), 1)
-    B.poly([(X0, Y1), (X1, Y1), (X1 + dx, Y1 + dy), (X0 + dx, Y1 + dy)], _l3(KR, KR_D, 0.5) + (255,), KR_D + (255,), 1)
+    B.poly([(X1, Y0), (X1 + dx, Y0 + dy), (X1 + dx, Y1 + dy), (X1, Y1)], KR_D + (255,), KR_OL + (255,), 1)
+    B.poly([(X0, Y1), (X1, Y1), (X1 + dx, Y1 + dy), (X0 + dx, Y1 + dy)], _l3(KR, KR_D, 0.5) + (255,), KR_OL + (255,), 1)
     outer = {"T": [(X0, Y0), (X1, Y0), (X1 - 5, 1), (X0 + 5, 1)], "L": [(X0, Y0), (X0, Y1), (1, Y1 - 5), (1, Y0 + 5)]}
     for s in order:
         if s not in closed and s in outer:
-            B.poly(outer[s], KR_L + (255,), KR_D + (255,), 1)
-    B.rrect((X0, Y0, X1, Y1), 2, fill=KR + (255,), outline=KR_D + (255,), width=1)
-    B.gmask(B.mask_rect((ox0, oy0, ox1, oy1)), (150, 108, 62), (128, 90, 50), (ox0, oy0, ox1, oy1))
+            B.poly(outer[s], KR_L + (255,), KR_OL + (255,), 1)
+    B.rrect((X0, Y0, X1, Y1), 2, fill=KR + (255,), outline=KR_OL + (255,), width=1)
+    wl = max(5, int(Sd * 0.13))
+    fl = _carton_walls(B, ox0, oy0, ox1, oy1, wl)
     clip = _thr(B.mask_rect((ox0, oy0, ox1, oy1)).resize((W, H), LANCZOS))
     F.rect((ox0, oy0, ox1, oy0 + 3), (0, 0, 0, 70))
     F.rect((ox0, oy0, ox0 + 3, oy1), (0, 0, 0, 50))
-    boxes = {"L": (X0, Y0, X0 + fd, Y1), "R": (X1 - fd, Y0, X1, Y1), "T": (X0, Y0, X1, Y0 + fd), "B": (X0, Y1 - fd, X1, Y1)}
+    half = n in (1, 3)                    # 1枚・3枚のとき、左右の蓋は半分の大きさ(内側が見える)
+    fw = fd * 0.5 if half else fd
+    boxes = {"L": (X0, Y0, X0 + fw, Y1), "R": (X1 - fw, Y0, X1, Y1), "T": (X0, Y0, X1, Y0 + fd), "B": (X0, Y1 - fd, X1, Y1)}
     minor = ("L", "R") if horiz else ("T", "B")
 
     def flap(nm):
         x0, y0, x1, y1 = boxes[nm]
         F.shadow([(x0 + 2, y0 + 3), (x1 + 2, y0 + 3), (x1 + 2, y1 + 3), (x0 + 2, y1 + 3)], 80, 2)
         col = (196, 152, 98) if nm in minor else (214, 170, 114)
-        F.rect((x0, y0, x1, y1), col + (255,), KR_D + (255,), 1)
+        F.rect((x0, y0, x1, y1), col + (255,), KR_OL + (255,), 1)
+        if nm == "T" and (x1 - x0) > 60 and (y1 - y0) > 22:      # 送り状のシール
+            sx, sy = x0 + (x1 - x0) * 0.12, y0 + (y1 - y0) * 0.22
+            sw, sh = min(34, (x1 - x0) * 0.2), min(16, (y1 - y0) * 0.38)
+            F.rrect((sx, sy, sx + sw, sy + sh), 2, fill=(250, 248, 240, 255), outline=KR_OL + (255,), width=1)
+            for kk in (0.3, 0.62):
+                F.line([(sx + 3, sy + sh * kk), (sx + sw - 3, sy + sh * kk)], (90, 70, 50, 255), 1)
     for nm in closed:
         if nm in minor:
             flap(nm)
@@ -1723,9 +1766,9 @@ def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
             F.rect((X0 - 2, (Y0 + Y1) / 2 - 4, X1 + 2, (Y0 + Y1) / 2 + 4), (236, 214, 150, 235), (190, 160, 90, 255), 1)
         else:
             F.rect(((X0 + X1) / 2 - 4, Y0 - 2, (X0 + X1) / 2 + 4, Y1 + 2), (236, 214, 150, 235), (190, 160, 90, 255), 1)
-    F.rrect((X0, Y0, X1, Y1), 2, outline=KR_D + (255,), width=1)
+    F.rrect((X0, Y0, X1, Y1), 2, outline=KR_OL + (255,), width=1)
     back, front = B.done(), F.done()
-    return _skin_dict(back, front, clip, (ox0 + 3, oy0 + 3, ox1 - 3, oy1 - 3), acc, (128, 90, 50))
+    return _skin_dict(back, front, clip, (fl[0] + 2, fl[1] + 2, fl[2] - 2, fl[3] - 2), acc, (128, 90, 50))
 
 
 # ---------------- 紙袋 ----------------
@@ -1735,7 +1778,20 @@ def _pb_wave(xa, xb, y, amp, ph=0.0):
     return [(xa + (xb - xa) * i / n, y + amp * math.sin(2 * math.pi * per * i / n + ph)) for i in range(n + 1)]
 
 
-def _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, dep, amp, crease):
+def _pb_cols(v):
+    d = dict(pk=PK, pk_l=PK_L, pk_d=PK_D, in0=(146, 104, 60), in1=(178, 134, 84), fr0=(232, 196, 146), fr1=(204, 158, 102))
+    for k_ in list(d):
+        try:
+            if v and v.get(k_):
+                d[k_] = hex_rgb(v[k_])
+        except Exception:
+            pass
+    return d
+
+
+def _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, dep, amp, crease, c=None):
+    c = c or _pb_cols(None)
+    PK, PK_D, PK_L = c["pk"], c["pk_d"], c["pk_l"]
     B, F = _Cv(W, H), _Cv(W, H)
     wtop = _pb_wave(x0, x1, yt + amp, amp)
     ym = (yt + yf) / 2.0
@@ -1745,14 +1801,14 @@ def _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, dep, amp, crease):
     AL, AR = (x0 + dep, ym), (x1 - dep, ym)
     hexa = wtop + [AR, BR, BL, AL]
     mouth = B.mask_poly(hexa)
-    B.gmask(mouth, (146, 104, 60), (178, 134, 84), (x0, yt, x1, yf))
+    B.gmask(mouth, c["in0"], c["in1"], (x0, yt, x1, yf))
     for sgn, TC, A, Bp in ((1, TL, AL, BL), (-1, TR, AR, BR)):         # 側面のマチ(くの字)
         B.poly([TC, A, Bp, (TC[0], Bp[1])], PK_D + (110,))
         B.poly([A, Bp, (Bp[0] + sgn * dep * 0.28, Bp[1])], PK_D + (150,))
         B.line([TC, A, Bp], PK_D + (255,), 2)
         B.line([A, (Bp[0] + sgn * dep * 0.28, Bp[1])], PK_D + (255,), 1)
     wf = _pb_wave(x0, x1, yf, amp, math.pi)
-    F.gpoly(wf + [(x1, yb), (x0, yb)], (232, 196, 146), (204, 158, 102))   # 手前の壁
+    F.gpoly(wf + [(x1, yb), (x0, yb)], c["fr0"], c["fr1"])   # 手前の壁
     edge = _l3(PK_D, (255, 240, 210), 0.25) + (200,)
     F.line(wf, edge, 1)
     F.line(wtop, edge, 1)
@@ -1766,14 +1822,16 @@ def _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, dep, amp, crease):
 
 def _skin_pbag(W, H, ref, v, seed, fill, kind, opt=None):
     acc = hex_rgb(v["accent"])
+    c = _pb_cols(v)
+    PK, PK_D, PK_L = c["pk"], c["pk_d"], c["pk_l"]
     amp = max(1.6, min(3.0, ref * 0.012))
     if kind == "panel":
         x0, x1 = ref * 0.05, W - ref * 0.05
         yt, yb = ref * 0.03, H - ref * 0.04
         yf = yb - ref * 0.12
-        B, F, mouth = _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, ref * 0.09, amp, False)
+        B, F, mouth = _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, ref * 0.09, amp, False, c)
         back, front = B.done(), F.done()
-        d = _skin_dict(back, front, None, None, acc, (178, 134, 84))
+        d = _skin_dict(back, front, None, None, acc, c['in1'])
         d["mask"] = _thr(ImageChops.lighter(back.getchannel("A"), front.getchannel("A")))
         return d
     visible = True
@@ -1783,10 +1841,11 @@ def _skin_pbag(W, H, ref, v, seed, fill, kind, opt=None):
         x0, x1 = W * 0.10, W * 0.90
         yt, yb = H * 0.05, H - 5
         yf = yt + (yb - yt) * 0.51
-        B, F, mouth = _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, W * 0.085, amp, True)
+        B, F, mouth = _pbag_mouth_layers(W, H, x0, x1, yt, yf, yb, W * 0.085, amp, True, c)
         back, front = B.done(), F.done()
         clip = _thr(mouth.resize((W, H), LANCZOS))
-        return _skin_dict(back, front, clip, (x0 + W * 0.08, yt + 4, x1 - W * 0.08, yf - 4), acc, (178, 134, 84))
+        # アイコンは袋の下まで続く大きな範囲に並べ、口(clip)からは一部だけが見える
+        return _skin_dict(back, front, clip, (x0 + W * 0.08, yt + 4, x1 - W * 0.08, yb - 10), acc, c['in1'])
     # 口を折り返して閉じた、中の見えない袋
     B, F = _Cv(W, H), _Cv(W, H)
     x0, x1 = W * 0.12, W * 0.88
@@ -1796,7 +1855,7 @@ def _skin_pbag(W, H, ref, v, seed, fill, kind, opt=None):
     B.line([(x0 + W * 0.10, yt + 6), (x0 + W * 0.12, yb - 4)], PK_D + (110,), 1)
     B.line([(x0 - 1, yb - 10), (x1 + 1, yb - 10)], PK_D + (120,), 1)
     f1 = [(x0 + 3, yt + 4), (x1 - 3, yt + 4), (x1 - 1, H * 0.10), (x0 + 1, H * 0.10)]
-    B.gpoly(f1, (232, 198, 150), (212, 168, 112))
+    B.gpoly(f1, c["fr0"], c["fr1"])
     B.line([(x0 + 3, yt + 4), (x1 - 3, yt + 4)], PK_D + (255,), 2)
     B.line([(x0 + 2, H * 0.17), (x1 - 2, H * 0.17)], PK_D + (150,), 1)
     B.line([(x0 + 1, H * 0.10), (x1 - 1, H * 0.10)], PK_D + (255,), 1)
@@ -1807,7 +1866,7 @@ def _skin_pbag(W, H, ref, v, seed, fill, kind, opt=None):
     B.line([(x0 - 2, yb), (x1 + 2, yb)], PK_D + (255,), 1)
     back = B.done()
     none = Image.new("L", (W, H), 0)
-    return _skin_dict(back, None, none, (x0 + 4, H * 0.30, x1 - 4, yb - 6), acc, (178, 134, 84), nobadge=True)
+    return _skin_dict(back, None, none, (x0 + 4, H * 0.30, x1 - 4, yb - 6), acc, c['in1'], nobadge=True)
 
 
 # ---------------- 布袋(巾着。口の周りが波打つフリルで、ひもは布に通した破線) ----------------
@@ -1955,8 +2014,10 @@ def _skin_bag(W, H, ref, v, seed, fill, kind, opt=None):
     front = F.done()
     mask = _thr(sil.resize((W, H), LANCZOS))
     acc = hex_rgb(v["accent"])
+    ipx = [q[0] for q in ip]
+    box = (min(ipx) + 4, RO[1] + gb + 4, max(ipx) - 4, H - m - 8)      # 口から本体の下まで広い範囲に並べ、口からは一部だけが見える
     return dict(mask=mask, back=back, fx=None, front=front, clip=clip, ring=None, ring_k=3, accent=acc,
-                badge=(acc, shade(cloth, 0.4)))
+                badge=(acc, shade(cloth, 0.4)), box=box)
 
 
 _SKIN_BUILDERS = {"simple": _skin_simple, "line": _skin_line, "wood": _skin_wood,
@@ -2042,7 +2103,7 @@ OPTION_GROUPS = {        # スキンのキー -> [[グループ名, [選択肢..
     "line": [["内側", ["塗らない", "薄く塗る"], "塗らない"]],
     "wood": [["蓋", ["なし", "ガラス"], "なし"]],
     "tin": [["蓋", ["なし", "ガラス"], "なし"]],
-    "carton": [["閉じ方", ["1枚", "2枚", "3枚", "4枚"], "2枚"]],
+    "carton": [["閉じ方", ["0枚", "1枚", "2枚", "3枚", "4枚"], "2枚"]],
     "pbag": [["口", ["見える", "見えない"], "見える"]],
 }
 IMG_SIZES = {"closed": (600, 400), "panel": (720, 480), "tile": (256, 256)}
@@ -2072,7 +2133,7 @@ def option_groups(skin):
 
 def opts_from_legacy(c):
     return {"内側": "薄く塗る" if c.get("fill") else "塗らない", "蓋": "ガラス" if c.get("glass") else "なし",
-            "閉じ方": "%d枚" % _clamp(c.get("carton_flaps", 2), 1, 4, 2),
+            "閉じ方": "%d枚" % _clamp(c.get("carton_flaps", 2), 0, 4, 2),
             "口": "見える" if c.get("pbag_visible", True) else "見えない"}
 
 
@@ -2086,7 +2147,7 @@ def normalize_opts(d):
     d["opts"] = o
     d["fill"] = o.get("内側") == "薄く塗る"
     d["glass"] = o.get("蓋") == "ガラス"
-    if o.get("閉じ方", "")[:1] in ("1", "2", "3", "4"):
+    if o.get("閉じ方", "")[:1] in ("0", "1", "2", "3", "4"):
         d["carton_flaps"] = int(o["閉じ方"][0])
     d["pbag_visible"] = o.get("口") != "見えない"
     return d
@@ -2478,7 +2539,7 @@ def load_config():
             d["close_outside"] = bool(c.get("close_outside", old == "outside"))
             d["close_blank"] = bool(c.get("close_blank", False))
             d["glass"] = bool(c.get("glass", False))
-            d["carton_flaps"] = _clamp(c.get("carton_flaps", 2), 1, 4, 2)
+            d["carton_flaps"] = _clamp(c.get("carton_flaps", 2), 0, 4, 2)
             d["pbag_visible"] = bool(c.get("pbag_visible", True))
             d["opts"] = c["opts"] if isinstance(c.get("opts"), dict) else opts_from_legacy(c)
             normalize_opts(d)
@@ -2679,6 +2740,278 @@ def reveal(path):
 
 
 # ---------------------------------------------------------------- ヘルプ(設定画面から開く)
+# AIにスキンを作らせるための指示書(docs/skin_rules.md と同じ内容。設定画面のヘルプから保存できる)
+AI_SKIN_MD = r'''# AppBox スキン作成の指示書(AI向け)
+
+このファイルは、AppBox(Windows用の「箱」ランチャー)に追加するスキンのフォルダセットを、AIに作らせるための指示書です。**テーマ(例:「夜の駄菓子屋」「和紙の文箱」)と一緒に、このファイルをそのままAIに渡してください。**
+
+---
+
+## あなた(AI)への依頼
+
+ユーザーは、このファイルとテーマを渡しています。次の順で、スキンのフォルダセットを完成させてください。
+
+1. テーマから、スキンの見た目を決める(色・素材・形)。細かい確認は省き、ふさわしい案で進める。ユーザーが「色味だけ」「オプションだけ」「質感だけ」と書いたときは、下の②③④のうち、その1つだけを作る。何も書いていないときは、**①新しいスキン**を作る。
+2. 画像は、コードで描いて作る(PythonのPillowが使える環境なら、それで描く)。外から画像を拾ってこない。各画像は、下の表のとおり**決まった名前・決まった大きさのPNG**にする。
+3. `skin.json` などの json を、下の書き方どおりに書く。
+4. 「9. 出す前の確認」を、実際にコードで実行して確かめる。
+5. フォルダセットを、**zipファイル1つ**にまとめて渡す(zipが作れない環境なら、フォルダの中身をファイルごとに渡し、フォルダ構成を文章で示す)。zipを開くと、`<フォルダ名>\` の中に各ファイルがある形にする。
+6. 最後に、次を短く書く。作ったスキンの名前、入れたファイルの一覧、気をつけてほしい点があればその点。
+
+守ること:
+
+- 作るのは**画像とjsonだけ**。`.py` `.exe` `.bat` などの実行できるファイルは入れない。
+- フォルダ名は、半角の英数字と `_` `-` だけ(例: `night_dagashi`)。日本語や空白は避ける。
+- 既存のスキンやフォルダの名前とぶつからないよう、フォルダ名はテーマに合う具体的なものにする(`skin1` や `test` は避ける)。
+- 実在のキャラクター・ロゴ・商標を絵にしない。
+
+---
+
+## 1. AppBoxとは
+
+デスクトップに置く「箱」の中に、アプリやファイルのアイコンをしまっておくソフトです。箱には、**閉じた状態**と**開いた状態**があります。
+
+- 閉じた状態: 箱の絵の中に、アイコンが少しだけ見える。
+- 開いた状態: 箱がトレイのように広がり、アイコンがマス目に並ぶ。
+
+スキンは、この2つの状態の「箱の絵」です。
+
+### 閉じた状態の重なり(奥から手前)
+
+1. `closed_back.png` … いちばん奥の絵(箱の本体・内側)
+2. アイコン … `closed_clip.png` の白い範囲にだけ見える。`closed_box` の範囲に並ぶ
+3. `closed_front.png` … アイコンより手前の絵(箱の縁・手前の板・テープなど)
+
+「アイコンが箱の中にしまわれて、縁の奥から顔をのぞかせている」ように見えるよう、`closed_back` は箱の内側、`closed_front` は手前の縁にします。手前の縁がいらない箱なら、`closed_front.png` は省けます。
+
+### 開いた状態の重なり
+
+1. `panel_back.png` … トレイの背景(枠・底)
+2. アイコン(マス目)
+3. `panel_front.png` … 手前の絵(省略可)
+
+アイコンが並ぶ場所は `panel_inset`(枠の内側の余白)で決まります。枠の絵は、その内側が空いているようにします。
+
+---
+
+## 2. 作れるもの(4種類)
+
+| 種類 | 何を作る | 置くフォルダ |
+|---|---|---|
+| ① 新しいスキン | 閉・開の絵と `skin.json` | `skins\<フォルダ名>\` |
+| ② 既存スキンの色味 | `skin.json` だけ(画像なし) | `skins\<フォルダ名>\` |
+| ③ 既存スキンのオプションの選択肢 | `skin.json` と画像 | `skins\<フォルダ名>\` |
+| ④ 質感 | `texture.json` と模様の画像 | `textures\<フォルダ名>\` |
+
+フォルダセットを作るときは、①②③は `skins\` の下、④は `textures\` の下に置く形にしてください(zipの中は、フォルダ名から始めてかまいません。どちらの下に置くかを、最後の説明に書く)。
+
+---
+
+## 3. 画像のサイズとファイル名
+
+すべてPNG(透明あり)。1枚12MB・4096px以内。**サイズが決まりと違うと拡大縮小されて歪むので、必ず次のサイズで作ります。**
+
+| ファイル名 | 役割 | サイズ |
+|---|---|---|
+| `closed_back.png` | 閉じた状態の、アイコンより奥の絵(①は必須) | 600×400 |
+| `closed_front.png` | 閉じた状態の、アイコンより手前の絵(省略可) | 600×400 |
+| `closed_clip.png` | 閉じた状態で、アイコンが見える範囲。**白=見える、黒=隠す**(白黒のみ。省略可) | 600×400 |
+| `panel_back.png` | 開いた状態の背景(①は必須) | 720×480 |
+| `panel_front.png` | 開いた状態の手前の絵(省略可) | 720×480 |
+| `closed_material_mask.png` | 閉じた状態で、質感を塗る場所(白=塗る。省略可) | 600×400 |
+| `panel_material_mask.png` | 開いた状態で、質感を塗る場所(白=塗る。省略可) | 720×480 |
+| `tile.png`(④。名前は `texture.json` で変えられる) | 質感の模様。**上下左右がつながる**こと | 256×256 |
+
+画像づくりの注意:
+
+- 箱の**外形は、`closed_back` と `closed_front` の透明でない部分から自動で決まります**。箱の外側は完全な透明にします。半透明の縁は、透明か不透明かに二分されて切られるので、縁のぼかしや外側の影(ドロップシャドウ)は描かない。
+- 四隅に余白(10〜20px)を残し、絵が画像の端で切れないようにする。
+- `closed_clip.png` は、アイコンを見せたい窓の形を白で塗り、ほかは黒にします。箱の口や、手前の板の上端の線に沿わせると、「しまってある」ように見えます。
+- 箱は、設定によって縦横の比率が変わり、画像はその大きさへ引き伸ばして使われます。細い線や小さな文字に頼らず、多少伸び縮みしても崩れない絵にする。
+
+---
+
+## 4. ① 新しいスキン
+
+`skins\<フォルダ名>\` に、`skin.json`(必須)、`closed_back.png`(必須)、`panel_back.png`(必須)、ほかの画像(任意)を置きます。
+
+```json
+{
+  "name": "夜の駄菓子屋",
+  "text": "#fff2d6",
+  "tshadow": "#2a1408",
+  "accent": "#ffb84a",
+  "closed_box": [0.10, 0.15, 0.90, 0.85],
+  "panel_inset": [0.20, 0.22, 0.15, 0.15],
+  "options": {
+    "テープ": { "あり": { "closed_front": "tape.png" } }
+  }
+}
+```
+
+| キー | 意味 |
+|---|---|
+| `name` | 表示名(20文字まで。無ければフォルダ名) |
+| `text` `tshadow` | 開いた状態のアイコンの名前の、文字の色と縁取りの色。**背景(`panel_back`)の上で読める色**にする |
+| `accent` | ホバー時の輪や、隠れた件数「+N」の色。箱の絵の上で目立つ色 |
+| `closed_box` | 閉じた状態でアイコンを並べる範囲 [左,上,右,下]。画像全体を1とした位置。`closed_clip` の白い範囲と、だいたい重ねる |
+| `panel_inset` | 開いた状態で、枠の内側の余白 [左,上,右,下]。**アイコンの1マスの大きさを1とした割合**。枠が太いほど大きくする |
+| `options` | このスキン専用のオプション(「6. オプションの書き方」。省略可) |
+
+- 色は `"#rrggbb"` の形。
+- `closed_box` は、箱の口にあたる位置にします。アイコンは、この範囲に並んだうえで、`closed_clip` の白い部分にだけ見えます。
+
+---
+
+## 5. ② 既存スキンの色味
+
+`skins\<フォルダ名>\skin.json` だけを置きます。画像は要りません。
+
+```json
+{
+  "extends": "wood",
+  "variants": {
+    "桜": {
+      "rim": ["#d98aa0", "#f4c6d2"],
+      "floor": ["#a8566e", "#c97a92"],
+      "text": "#fff0f4", "tshadow": "#3a1020", "accent": "#ffc0d0"
+    }
+  }
+}
+```
+
+`extends` に、追加先の内部名を書きます。書かなかった色は、そのスキンの最初の色味から引き継ぎます。`text` `tshadow` `accent` は必ず読める色にしてください(読めない色味は追加されません)。
+
+組み込みスキンの内部名と、色のキー:
+
+| 内部名 | スキン | 色のキー |
+|---|---|---|
+| `simple` `line` | シンプル・ライン | `plate` `edge` `accent` `text` `tshadow` |
+| `wood` | 木箱 | `rim`(2色) `floor`(2色) `text` `tshadow` `accent` |
+| `tin` | 缶 | `base` `text` `tshadow` `accent` |
+| `ice` | 氷 | `light` `deep` `tint` `fog` `text` `tshadow` `accent` |
+| `bag` | 布袋 | `cloth` `rope` `lining` `text` `tshadow` `accent` |
+| `chest` | 宝箱 | `p0` `p1` `b0` `b1` `bd` `inner` `side` `wood`(true/false) `text` `tshadow` `accent` |
+| `carton` | 段ボール箱 | `text` `tshadow` `accent` |
+| `pbag` | 紙袋 | `pk` `pk_l` `pk_d`(紙の色・明・暗) `in0` `in1`(内側) `fr0` `fr1`(手前の壁) `text` `tshadow` `accent` |
+| `user:<フォルダ名>` | 追加した新スキン | `text` `tshadow` `accent` |
+
+2色のキー(`rim` `floor`)は、`["#上の色", "#下の色"]` の形です。
+
+---
+
+## 6. ③ オプションの書き方(①③共通)
+
+オプションは、設定画面に「名前で選ぶプルダウン」として出ます。グループ(プルダウン)の中に、選択肢を並べます。
+
+```json
+{
+  "extends": "wood",
+  "options": {
+    "蓋": {
+      "すりガラス": {
+        "closed_front": "frost_closed.png",
+        "panel_front":  "frost_panel.png"
+      }
+    }
+  }
+}
+```
+
+- グループ名が、すでにあるものなら、そのプルダウンに選択肢が加わります。無ければ、新しいプルダウンができ、最初の選択肢は自動で「なし」になります。
+- 1つの選択肢に書ける画像は、`closed_back` `closed_front` `closed_clip` `panel_back` `panel_front` です。サイズは「3. 画像のサイズ」と同じ。画像のファイル名は自由に決めてかまいません(フォルダ内のPNGの名前を書く)。
+- `"mode"`: 省略すると `"overlay"`(スキンの絵の上に重ねる)。`"replace"` にすると、その層をスキンの絵と差し替えます。蓋の形ごと変えたいときに使います。
+- `closed_clip` は、重ねではなく、いつでも差し替えです。
+- 重ねる絵は、透明な背景に、足したい部分(すりガラスの板、テープなど)だけを描きます。
+
+組み込みスキンの、すでにあるプルダウン:
+
+| スキン | グループ | 選択肢 |
+|---|---|---|
+| `line` | 内側 | 塗らない / 薄く塗る |
+| `wood` `tin` | 蓋 | なし / ガラス |
+| `carton` | 閉じ方 | 0枚 / 1枚 / 2枚 / 3枚 / 4枚 |
+| `pbag` | 口 | 見える / 見えない |
+
+---
+
+## 7. ④ 質感
+
+`textures\<フォルダ名>\` に、`texture.json` と模様の画像を置きます。
+
+```json
+{ "name": "麻布", "tile": "tile.png", "mode": "shade" }
+```
+
+- `tile`: 模様の画像。省略すると `tile.png`。256×256で、つなぎ目が見えないように作ります(上下左右をつなげても境目が出ない)。
+- `mode`: `"shade"`(省略時)は、スキンの明暗(影・陰影)を残して模様を載せます。`"replace"` は、模様をそのまま塗ります。
+- 質感は、**質感マスクを持つスキン**(①で `closed_material_mask.png` か `panel_material_mask.png` を置いたスキン)だけに出ます。組み込みスキンには出ません。質感を使えるスキンを一緒に作るときは、①にマスクを入れます。
+- 「なし」という名前は使えません。
+
+---
+
+## 8. 名前のつき方
+
+| 名前 | 決まり方 |
+|---|---|
+| スキンの表示名 | `skin.json` の `"name"`。無ければフォルダ名。20文字まで |
+| スキンの内部名 | `user:` + フォルダ名。②③の `extends` に書くときに使う |
+| 色味の名前 | ②の `"variants"` のキー |
+| オプションのグループ名・選択肢名 | ③の `"options"` のキー。各20文字まで。`/` `\` `..` は使えない |
+| 質感の名前 | `texture.json` の `"name"`。無ければフォルダ名 |
+
+---
+
+## 9. 出す前の確認(コードで実行すること)
+
+次を、実際に確かめてから渡してください。
+
+- [ ] 画像はすべてPNGで、ファイル名とサイズが「3. 画像のサイズ」と一致している(下のコードで検査する)
+- [ ] `closed_back.png` と `closed_front.png` の外側が透明で、四隅に余白がある
+- [ ] `closed_clip.png` は白黒だけで、白い範囲が箱の口に沿っている
+- [ ] `closed_box` が `closed_clip` の白い範囲とほぼ重なっている
+- [ ] `text` `tshadow` が `panel_back` の上で読める
+- [ ] jsonが正しい形式で、書いた画像のファイル名がフォルダ内に実在する
+- [ ] フォルダ内に、PNGとjson以外のファイルが無い
+- [ ] フォルダ名が半角英数と `_` `-` だけ
+
+検査のコード例:
+
+```python
+import json, os, sys
+from PIL import Image
+
+SIZES = {"closed_back.png": (600, 400), "closed_front.png": (600, 400), "closed_clip.png": (600, 400),
+         "panel_back.png": (720, 480), "panel_front.png": (720, 480),
+         "closed_material_mask.png": (600, 400), "panel_material_mask.png": (720, 480)}
+
+def check(folder):
+    for f in sorted(os.listdir(folder)):
+        p = os.path.join(folder, f)
+        if f.endswith(".json"):
+            json.load(open(p, encoding="utf-8"))
+        elif f.endswith(".png"):
+            im = Image.open(p)
+            want = SIZES.get(f)
+            ok = (want is None) or im.size == want
+            print(("OK " if ok else "NG ") + f, im.size)
+        else:
+            print("NG 入れてはいけないファイル:", f)
+
+check(sys.argv[1])
+```
+
+---
+
+## 10. 守ること(AppBoxの安全のための決まり)
+
+- AppBoxが読み込むのは、上の表の名前のPNGと、`skin.json` `texture.json` だけです。コードは実行されません。
+- フォルダの外のファイルや、`..` を含む名前は読みません。
+- 読み込みに失敗したものや、サイズの違いの警告は、`error.log` に記録されます。
+- 追加したあとは、AppBoxを起動し直すと反映されます。
+'''
+
+
 def _help_files():
     exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(__file__)
     return ("【このアプリのファイル構成】\n\n"
@@ -2726,7 +3059,19 @@ def _help_uninstall():
 
 def _help_skin():
     return ("【スキン追加のルール】\n\n"
-            "画像と json だけで、スキンを足せます。コードは使わず、実行もしません。足したあとは、AppBoxを起動し直します。\n\n"
+            "■ 作ったスキンのフォルダを置く場所\n"
+            "  新しいスキン・色味・オプション … %s\n"
+            "  質感 … %s\n"
+            "  この中に、スキンごとのフォルダ(例: night_dagashi\\)をそのまま入れます。置いたあとは、AppBoxを起動し直します。\n"
+            "  ※ 場所は、いま使っているパソコンのユーザーに合わせて自動で決まります。\n"
+            "  ※ 下の「フォルダを開く」ボタンで、スキンの置き場を開けます。\n\n"
+            "■ AIにスキンを作らせるとき\n"
+            "  1. 下の「AI用の指示書(MD)を保存…」で、指示書を保存する\n"
+            "  2. 指示書のファイルと、作りたいテーマ(例: 夜の駄菓子屋)を、AIに渡す\n"
+            "  3. AIが作ったzipを展開し、中のフォルダを上の置き場に入れる\n"
+            "  (指示書には、置き場の場所は書かれていません)\n\n"
+            "■ ルールのあらまし\n"
+            "画像と json だけで、スキンを足せます。コードは使わず、実行もしません。\n\n"
             "■ 追加できるもの\n"
             "  1. 新しいスキン … %s\\<フォルダ名>\\\n"
             "  2. 既存スキンの色味 … 同じ場所に skin.json だけ(\"extends\": \"wood\" のように追加先を書く)\n"
@@ -2750,7 +3095,7 @@ def _help_skin():
             "  ・読むのは決まった名前のPNGと json だけ。フォルダの外は読みません。\n"
             "  ・他人から受け取ったフォルダも、画像と json だけか確認してから置いてください。\n"
             "  ・色キー、skin.json の全項目、質感の書き方は、リポジトリの docs\\skin_rules.md にあります。\n"
-            "  ・見本: skins_sample\\sample_note、textures_sample\\sample_linen") % (SKINS_DIR, TEXTURES_DIR)
+            "  ・見本: skins_sample\\sample_note、textures_sample\\sample_linen") % (SKINS_DIR, TEXTURES_DIR, SKINS_DIR, TEXTURES_DIR)
 
 
 def show_help(parent, start=0):
@@ -2775,7 +3120,21 @@ def show_help(parent, start=0):
         except OSError:
             pass
         launch(fld, parent=win)
+    def save_md():
+        path = filedialog.asksaveasfilename(
+            parent=win, title="AI用の指示書(MD)を保存", defaultextension=".md", initialfile="AppBox_skin_rules_for_AI.md",
+            filetypes=[("Markdown", "*.md"), ("すべて", "*.*")])
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(AI_SKIN_MD)
+        except OSError as e:
+            messagebox.showerror("保存できませんでした", str(e), parent=win)
+            return
+        messagebox.showinfo("保存しました", "%s\n\nこのファイルと作りたいテーマを、AIに渡してください。" % path, parent=win)
     btn = ttk.Button(bf, text="フォルダを開く", command=opn)
+    btn_md = ttk.Button(bf, text="AI用の指示書(MD)を保存…", command=save_md)
     ttk.Button(bf, text="閉じる", command=win.destroy).pack(side="right")
     for title, text, fld in tabs:
         fr = ttk.Frame(nb)
@@ -2791,10 +3150,14 @@ def show_help(parent, start=0):
         folders.append(fld)
 
     def on_tab(_e=None):
-        if folders[nb.index("current")]:
+        i = nb.index("current")
+        if folders[i]:
             btn.pack(side="left")
         else:
             btn.pack_forget()
+        btn_md.pack_forget()
+        if i == 2:
+            btn_md.pack(side="left", padx=(6, 0))
     nb.bind("<<NotebookTabChanged>>", on_tab)
     nb.select(start)
     on_tab()
