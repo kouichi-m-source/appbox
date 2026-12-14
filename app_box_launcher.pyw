@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.7.1"
+APP_VERSION = "0.8.0"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -2014,13 +2014,17 @@ def _skin_user(W, H, ref, v, seed, fill, kind, opt=None):
     if _user_img(folder, need) is None:      # 読めない画像のときは、灰色の板で代用
         plain = Image.new("RGBA", (W, H), (120, 120, 120, 255))
         return _skin_dict(plain, None, None, (W * 0.1, H * 0.1, W * 0.9, H * 0.9), acc, (40, 40, 40))
+    tex = TEXTURES.get(((opt or {}).get("opts") or {}).get("質感"))
+    _warn_size(folder, need, _user_img(folder, need), "panel" if kind == "panel" else "closed")
     if kind == "panel":
         back = _fit(_user_img(folder, "panel_back.png"), (W, H))
+        back = _texture_apply(back, folder, "panel_material_mask.png", tex, W, H, 720)
         pf = _user_img(folder, "panel_front.png")
         front = _fit(pf, (W, H)) if pf is not None else None
         d = _skin_dict(back, front, None, None, acc, (40, 40, 40))
         return d
     back = _fit(_user_img(folder, "closed_back.png"), (W, H))
+    back = _texture_apply(back, folder, "closed_material_mask.png", tex, W, H, 600)
     cf = _user_img(folder, "closed_front.png")
     front = _fit(cf, (W, H)) if cf is not None else None
     cc = _user_img(folder, "closed_clip.png", "L")
@@ -2030,12 +2034,160 @@ def _skin_user(W, H, ref, v, seed, fill, kind, opt=None):
     return _skin_dict(back, front, clip, box, acc, (40, 40, 40))
 
 
+TEXTURES_DIR = os.path.join(DATA_DIR, "textures")
+TEXTURES = {}            # 質感の名前 -> dict(dir, tile, mode)
+MATERIAL_SKINS = {}      # 質感マスクを持つスキンのキー
+ADDON_CHOICES = {}       # (スキンのキー, グループ名, 選択肢名) -> dict(dir, files, mode)
+OPTION_GROUPS = {        # スキンのキー -> [[グループ名, [選択肢...], 既定], ...]
+    "line": [["内側", ["塗らない", "薄く塗る"], "塗らない"]],
+    "wood": [["蓋", ["なし", "ガラス"], "なし"]],
+    "tin": [["蓋", ["なし", "ガラス"], "なし"]],
+    "carton": [["閉じ方", ["1枚", "2枚", "3枚", "4枚"], "2枚"]],
+    "pbag": [["口", ["見える", "見えない"], "見える"]],
+}
+IMG_SIZES = {"closed": (600, 400), "panel": (720, 480), "tile": (256, 256)}
+_SIZE_WARNED = set()
+
+
+def _safe_name(n):
+    return isinstance(n, str) and n and "/" not in n and "\\" not in n and ".." not in n and len(n) <= 80
+
+
+def _warn_size(folder, name, im, kind):
+    exp = IMG_SIZES.get(kind)
+    key = (folder, name)
+    if exp and im.size != exp and key not in _SIZE_WARNED:
+        _SIZE_WARNED.add(key)
+        log_info("画像の大きさが決まりと違います(拡大縮小して使います): %s は %dx%d、決まりは %dx%d" % (
+            name, im.width, im.height, exp[0], exp[1]))
+
+
+def option_groups(skin):
+    """そのスキンのオプション: [(グループ名, [選択肢], 既定), ...]。質感は、質感マスクを持つスキンに出る。"""
+    out = [(g, list(ch), df) for g, ch, df in OPTION_GROUPS.get(skin, [])]
+    if skin in MATERIAL_SKINS and TEXTURES:
+        out.append(("質感", ["なし"] + sorted(TEXTURES), "なし"))
+    return out
+
+
+def opts_from_legacy(c):
+    return {"内側": "薄く塗る" if c.get("fill") else "塗らない", "蓋": "ガラス" if c.get("glass") else "なし",
+            "閉じ方": "%d枚" % _clamp(c.get("carton_flaps", 2), 1, 4, 2),
+            "口": "見える" if c.get("pbag_visible", True) else "見えない"}
+
+
+def normalize_opts(d):
+    """名前で選ぶオプションを整え、内部で使う古い形の値(fill・glass など)にも写す。"""
+    raw = d.get("opts") if isinstance(d.get("opts"), dict) else {}
+    o = {str(k)[:20]: str(v)[:20] for k, v in raw.items()}
+    for g, ch, df in option_groups(d.get("skin")):
+        if o.get(g) not in ch:
+            o[g] = df
+    d["opts"] = o
+    d["fill"] = o.get("内側") == "薄く塗る"
+    d["glass"] = o.get("蓋") == "ガラス"
+    if o.get("閉じ方", "")[:1] in ("1", "2", "3", "4"):
+        d["carton_flaps"] = int(o["閉じ方"][0])
+    d["pbag_visible"] = o.get("口") != "見えない"
+    return d
+
+
+def _tuplify(v):
+    return tuple(v) if isinstance(v, list) else v
+
+
+def _add_options(key, opts_json, folder):
+    if not isinstance(opts_json, dict):
+        return
+    for group, choices in opts_json.items():
+        if not isinstance(choices, dict) or not _safe_name(group) or len(group) > 20:
+            continue
+        lst = OPTION_GROUPS.setdefault(key, [])
+        grp = next((g for g in lst if g[0] == group), None)
+        if grp is None:
+            grp = [group, ["なし"], "なし"]
+            lst.append(grp)
+        for choice, spec in choices.items():
+            if not isinstance(spec, dict) or not _safe_name(choice) or len(choice) > 20:
+                continue
+            files = {k: spec[k] for k in ("closed_back", "closed_front", "closed_clip", "panel_back", "panel_front")
+                     if _safe_name(spec.get(k))}
+            if choice not in grp[1]:
+                grp[1].append(choice)
+            ADDON_CHOICES[(key, group, choice)] = dict(dir=folder, files=files,
+                                                       mode="replace" if spec.get("mode") == "replace" else "overlay")
+
+
+def _apply_addons(skin, sk, kind, W, H, opts):
+    """選ばれたオプションの選択肢が、追加フォルダの画像を持っていれば、スキンの絵に重ねる(または差し替える)。"""
+    o = (opts or {}).get("opts") or {}
+    names = ("closed_back", "closed_front", "closed_clip") if kind == "closed" else ("panel_back", "panel_front")
+    touched = replaced = False
+    for group, _ch, _df in OPTION_GROUPS.get(skin, []):
+        spec = ADDON_CHOICES.get((skin, group, o.get(group)))
+        if not spec:
+            continue
+        for nm in names:
+            fn = spec["files"].get(nm)
+            if not fn:
+                continue
+            is_clip = nm.endswith("clip")
+            im = _user_img(spec["dir"], fn, "L" if is_clip else "RGBA")
+            if im is None:
+                continue
+            _warn_size(spec["dir"], fn, im, kind)
+            if is_clip:
+                sk["clip"] = _thr(im.resize((W, H), LANCZOS))
+                continue
+            im = _fit(im, (W, H))
+            layer = "back" if nm.endswith("back") else "front"
+            if spec["mode"] == "replace" or sk.get(layer) is None:
+                sk[layer] = im
+                replaced = replaced or spec["mode"] == "replace"
+            else:
+                sk[layer] = Image.alpha_composite(sk[layer], im)
+            touched = True
+    if touched:
+        u = _union_mask(sk.get("back"), sk.get("front"))
+        sk["mask"] = u if replaced else ImageChops.lighter(sk["mask"], u)
+    return sk
+
+
+def _texture_apply(img, folder, maskname, tex, W, H, base_w):
+    """質感マスクの白い所に、質感の画像を塗る。shade: スキンの明暗を残す / replace: そのまま塗る。"""
+    if not tex:
+        return img
+    mk = _user_img(folder, maskname, "L")
+    tile = _user_img(tex["dir"], tex["tile"])
+    if mk is None or tile is None:
+        return img
+    _warn_size(tex["dir"], tex["tile"], tile, "tile")
+    mk = mk.resize((W, H), LANCZOS)
+    tw = max(8, int(tile.width * W / float(base_w)))
+    tile = tile.resize((tw, max(8, int(tile.height * W / float(base_w)))), LANCZOS)
+    canvas = Image.new("RGBA", (W, H))
+    for yy in range(0, H, tile.height):
+        for xx in range(0, W, tile.width):
+            canvas.paste(tile, (xx, yy))
+    if tex["mode"] == "shade":
+        from PIL import ImageStat
+        lum = img.convert("L")
+        mean = max(20.0, ImageStat.Stat(lum, mk).mean[0])
+        f = lum.point(lambda v: min(255, int(v / mean * 128)))
+        rgb = ImageChops.multiply(canvas.convert("RGB"), Image.merge("RGB", (f, f, f)))
+        rgb = ImageChops.add(rgb, rgb)
+        canvas = rgb.convert("RGBA")
+    canvas.putalpha(img.getchannel("A"))
+    return Image.composite(canvas, img, mk)
+
+
 def load_user_skins():
-    """skinsフォルダを調べ、使えるスキンを一覧に加える(起動時に1回)。"""
+    """skinsフォルダ(新しいスキン・既存スキンへの追加)とtexturesフォルダ(質感)を調べる。起動時に1回。"""
     try:
         names = sorted(os.listdir(SKINS_DIR))
     except OSError:
-        return
+        names = []
+    pending = []
     for nm in names:
         folder = os.path.join(SKINS_DIR, nm)
         try:
@@ -2043,6 +2195,9 @@ def load_user_skins():
                 continue
             with open(os.path.join(folder, "skin.json"), "r", encoding="utf-8") as f:
                 j = json.load(f)
+            if j.get("extends"):          # 既存スキンへの追加(色・オプション)は、あとでまとめて
+                pending.append((nm, folder, j))
+                continue
             if not (os.path.isfile(os.path.join(folder, "closed_back.png"))
                     and os.path.isfile(os.path.join(folder, "panel_back.png"))):
                 log_info("スキン %s は closed_back.png と panel_back.png が必要です" % nm)
@@ -2067,28 +2222,68 @@ def load_user_skins():
             SKIN_BY_LABEL[label] = key
             VARIANTS[key] = {"標準": dict(col, _dir=folder, _meta=meta)}
             _SKIN_BUILDERS[key] = _skin_user
+            if (os.path.isfile(os.path.join(folder, "closed_material_mask.png"))
+                    or os.path.isfile(os.path.join(folder, "panel_material_mask.png"))):
+                MATERIAL_SKINS[key] = True
+            _add_options(key, j.get("options"), folder)
         except Exception:
             log_exc("load_user_skins " + nm)
+    for nm, folder, j in pending:          # 既存スキン(組み込み・追加済み)への追加
+        try:
+            tk_ = str(j.get("extends"))
+            if tk_ not in SKIN_KEYS:
+                log_info("追加フォルダ %s: 追加先のスキン「%s」がありません" % (nm, tk_))
+                continue
+            base = dict(next(iter(VARIANTS[tk_].values())))
+            for vname, spec in (j.get("variants") or {}).items():
+                if isinstance(spec, dict) and _safe_name(vname) and len(vname) <= 20:
+                    nv = dict(base)
+                    nv.update({k: _tuplify(v) for k, v in spec.items()})
+                    try:                                   # 色として読めるか、描く前に確かめる
+                        for kk in ("text", "tshadow", "accent"):
+                            hex_rgb(str(nv[kk]))
+                        VARIANTS[tk_][vname] = nv
+                    except Exception:
+                        log_info("追加フォルダ %s: 色味「%s」の色が読めません" % (nm, vname))
+            _add_options(tk_, j.get("options"), folder)
+        except Exception:
+            log_exc("load addon " + nm)
+    try:
+        tnames = sorted(os.listdir(TEXTURES_DIR))
+    except OSError:
+        tnames = []
+    for nm in tnames:
+        folder = os.path.join(TEXTURES_DIR, nm)
+        try:
+            if not os.path.isdir(folder) or os.path.islink(folder):
+                continue
+            with open(os.path.join(folder, "texture.json"), "r", encoding="utf-8") as f:
+                j = json.load(f)
+            tile = j.get("tile", "tile.png")
+            label = str(j.get("name") or nm)[:20]
+            if _safe_name(tile) and os.path.isfile(os.path.join(folder, tile)) and label != "なし":
+                TEXTURES[label] = dict(dir=folder, tile=tile, mode="replace" if j.get("mode") == "replace" else "shade")
+        except Exception:
+            log_exc("load texture " + nm)
 
 
 load_user_skins()
 
 
 def build_skin(skin, variant, W, H, ref, seed, fill, kind, opt=None):
-    okey = ()
-    if skin in _OPT_SKINS and kind == "closed":
-        o = opt or {}
-        okey = (max(1, min(4, int(o.get("carton_flaps", 2)))), bool(o.get("pbag_visible", True)))
+    o = opt or {}
+    okey = (tuple(sorted((o.get("opts") or {}).items())), int(o.get("carton_flaps", 2)), bool(o.get("pbag_visible", True)))
     key = (skin, variant, W, H, ref, seed, bool(fill), kind, okey)
     sk = _SKIN_CACHE.get(key)
     if sk is None:
         if len(_SKIN_CACHE) > 24:
             _SKIN_CACHE.clear()
         bld = _SKIN_BUILDERS.get(skin, _skin_simple)
-        if skin in ("chest", "carton", "pbag", "bag"):
+        if skin in ("chest", "carton", "pbag", "bag") or skin in USER_SKINS:
             sk = bld(W, H, ref, get_variant(skin, variant), seed, fill, kind, opt)
         else:
             sk = bld(W, H, ref, get_variant(skin, variant), seed, fill, kind)
+        sk = _apply_addons(skin, sk, kind, W, H, opt)
         _SKIN_CACHE[key] = sk
     return sk
 
@@ -2200,9 +2395,9 @@ def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=g
     return _compose(layer, sk, False), _compose(layer, sk, True)
 
 
-def render_panel_bg(skin, variant, W, H, ref, seed, fill):
+def render_panel_bg(skin, variant, W, H, ref, seed, fill, opts=None):
     """開いた一覧の背景(枠つき)。ラインは、内側を塗る設定のときだけ塗る(塗らなくても下の受け皿でクリックできる)。"""
-    sk = build_skin(skin, variant, W, H, ref, seed, fill, "panel")
+    sk = build_skin(skin, variant, W, H, ref, seed, fill, "panel", opts)
     layer = sk["back"].copy()
     if sk["front"] is not None:
         layer = Image.alpha_composite(layer, sk["front"])
@@ -2240,7 +2435,7 @@ def new_container(index=0):
         "show_name": False,
         "close_leave": False, "close_outside": False, "close_blank": False,
         "glass": False,
-        "carton_flaps": 2, "pbag_visible": True,
+        "carton_flaps": 2, "pbag_visible": True, "opts": {},
         "pl_mode": "square", "pl_n": 3,
         "seed": random.randrange(1, 10 ** 6),
         "items": [],
@@ -2285,6 +2480,8 @@ def load_config():
             d["glass"] = bool(c.get("glass", False))
             d["carton_flaps"] = _clamp(c.get("carton_flaps", 2), 1, 4, 2)
             d["pbag_visible"] = bool(c.get("pbag_visible", True))
+            d["opts"] = c["opts"] if isinstance(c.get("opts"), dict) else opts_from_legacy(c)
+            normalize_opts(d)
             d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
             d["pl_n"] = _clamp(c.get("pl_n", 3), 1, 20, 3)
             d["seed"] = _clamp(c.get("seed", d["seed"]), 1, 10 ** 9, d["seed"])
@@ -2528,36 +2725,32 @@ def _help_uninstall():
 
 
 def _help_skin():
-    return ("【スキン(見た目)の追加のルール】\n\n"
-            "画像だけでスキンを追加できます。コードは使わず、実行もしません。\n\n"
-            "1. 次の場所に、スキン用のフォルダを作る(フォルダ名は何でもよい)\n"
-            "   %s\\<スキン名>\\\n"
-            "2. フォルダに、下のファイルを入れる\n"
-            "     skin.json        … 表示名・色・範囲(必須)\n"
-            "     closed_back.png  … 閉じた状態の、アイコンより奥の絵(必須)\n"
-            "     closed_front.png … 閉じた状態の、アイコンより手前の絵(蓋・テープなど。任意)\n"
-            "     closed_clip.png  … 閉じた状態でアイコンが見える範囲。白=見える、黒=隠す(任意)\n"
-            "     panel_back.png   … 開いた状態の背景(必須)\n"
-            "     panel_front.png  … 開いた状態の手前の絵(任意)\n"
-            "3. AppBoxを起動し直すと、「見た目」に増えます。\n\n"
-            "■ skin.json の例\n"
-            "  {\n"
-            "    \"name\": \"サンプル(ふせん)\",\n"
-            "    \"text\": \"#3a3220\",  \"tshadow\": \"#fffbe8\",  \"accent\": \"#d08a00\",\n"
-            "    \"closed_box\": [0.10, 0.15, 0.90, 0.85],\n"
-            "    \"panel_inset\": [0.20, 0.22, 0.15, 0.15]\n"
-            "  }\n"
-            "  text / tshadow … 開いた状態の名前の文字色と縁取り色\n"
-            "  accent         … ホバー時の輪や「+N」の色\n"
-            "  closed_box     … 閉じた状態でアイコンを並べる範囲 [左,上,右,下]。画像全体を1とした位置\n"
-            "  panel_inset    … 開いた状態の枠の内側の余白 [左,上,右,下]。1マスの大きさを1とした割合\n\n"
-            "■ ルール\n"
-            "  ・絵は箱の大きさに合わせて拡大縮小されます。縦横比が違うと歪むので、よく使う比率(3×2など)で描くと目立ちません。\n"
-            "  ・外形は、絵の透明部分から自動で決まります。透明の縁は0か1で判定され、半透明は切られます。\n"
-            "  ・読み込むのは上の名前のPNGだけ。1枚12MB・4096px以内。フォルダの外のファイルは読みません。\n"
-            "  ・色味違いは、別のフォルダとして作ります。\n"
-            "  ・他人から受け取ったスキンも、画像と skin.json だけであることを確認してから置いてください。\n"
-            "  ・見本: GitHubの skins_sample\\sample_note")
+    return ("【スキン追加のルール】\n\n"
+            "画像と json だけで、スキンを足せます。コードは使わず、実行もしません。足したあとは、AppBoxを起動し直します。\n\n"
+            "■ 追加できるもの\n"
+            "  1. 新しいスキン … %s\\<フォルダ名>\\\n"
+            "  2. 既存スキンの色味 … 同じ場所に skin.json だけ(\"extends\": \"wood\" のように追加先を書く)\n"
+            "  3. 既存スキンのオプションの選択肢(すりガラス・半開きなど) … 同じ場所に skin.json と画像\n"
+            "  4. 質感 … %s\\<フォルダ名>\\ に texture.json と模様の画像\n\n"
+            "■ ファイル名とサイズ(PNG。1枚12MB・4096px以内)\n"
+            "  closed_back.png / closed_front.png / closed_clip.png … 閉じた状態(600×400)\n"
+            "  panel_back.png / panel_front.png … 開いた状態(720×480)\n"
+            "  closed_material_mask.png(600×400) / panel_material_mask.png(720×480) … 質感を塗る場所(白=塗る)\n"
+            "  質感の模様 tile.png … 256×256、つなぎ目なし\n"
+            "  サイズが違うと、警告を error.log に残して、拡大縮小して使います。\n\n"
+            "■ 名前のつき方\n"
+            "  ・スキンの表示名 … skin.json の \"name\"(無ければフォルダ名)\n"
+            "  ・色味・オプションのグループ名・選択肢名 … json のキー(各20文字まで)\n"
+            "  ・質感の名前 … texture.json の \"name\"\n\n"
+            "■ オプション(設定画面のプルダウン)の足し方\n"
+            "  \"options\": { \"蓋\": { \"すりガラス\": { \"closed_front\": \"frost.png\" } } }\n"
+            "  ・既存のグループ名(蓋・閉じ方・口・内側)なら、そのプルダウンに選択肢が増える\n"
+            "  ・\"mode\": \"replace\" で、スキンの絵を差し替える(省略時は上に重ねる)\n\n"
+            "■ 守ること\n"
+            "  ・読むのは決まった名前のPNGと json だけ。フォルダの外は読みません。\n"
+            "  ・他人から受け取ったフォルダも、画像と json だけか確認してから置いてください。\n"
+            "  ・色キー、skin.json の全項目、質感の書き方は、リポジトリの docs\\skin_rules.md にあります。\n"
+            "  ・見本: skins_sample\\sample_note、textures_sample\\sample_linen") % (SKINS_DIR, TEXTURES_DIR)
 
 
 def show_help(parent, start=0):
@@ -3122,7 +3315,7 @@ class Box:
         cols, rows = self._cells_for(n, max_cols, max_rows)
         PW = cols * cell + l + r
         PH = rows * cell + header + t + b
-        bg = render_panel_bg(skin, variant, PW, PH, cell, self.d["seed"], bool(self.d.get("fill")))
+        bg = render_panel_bg(skin, variant, PW, PH, cell, self.d["seed"], bool(self.d.get("fill")), self.d)
 
         bw_, bh_ = self.size()
         self._box_rect = (self.d["x"], self.d["y"], bw_, bh_)
@@ -3592,7 +3785,6 @@ class SettingsDialog(tk.Toplevel):
         self.v_h = tk.IntVar(value=d["h"])
         self.v_skin = tk.StringVar(value=SKIN_LABEL.get(d["skin"], "シンプル"))
         self.v_theme = tk.StringVar(value=d["theme"])
-        self.v_fill = tk.BooleanVar(value=bool(d.get("fill")))
         self.v_top = tk.BooleanVar(value=bool(d.get("topmost")))
         self.v_open = tk.StringVar(value=d.get("open_on", "click"))
         self.v_showname = tk.BooleanVar(value=bool(d.get("show_name")))
@@ -3600,9 +3792,8 @@ class SettingsDialog(tk.Toplevel):
         self.v_coutside = tk.BooleanVar(value=bool(d.get("close_outside")))
         self.v_cblank = tk.BooleanVar(value=bool(d.get("close_blank")))
         self.v_size = tk.StringVar(value="")
-        self.v_glass = tk.BooleanVar(value=bool(d.get("glass")))
-        self.v_flaps = tk.StringVar(value="%d枚" % d.get("carton_flaps", 2))
-        self.v_pvis = tk.BooleanVar(value=bool(d.get("pbag_visible", True)))
+        self.v_opts = {}
+        self._opt_skin = None
         self.v_auto = tk.BooleanVar(value=autostart_get())
         self.v_plmode = tk.StringVar(value=d.get("pl_mode", "square"))
         self.v_pln = tk.IntVar(value=d.get("pl_n", 3))
@@ -3641,13 +3832,6 @@ class SettingsDialog(tk.Toplevel):
         self.opt_row = ttk.Frame(fk, height=28)
         self.opt_row.grid(row=2, column=0, columnspan=2, sticky="we", pady=(4, 0))
         self.opt_row.pack_propagate(False)
-        self.cb_fill = ttk.Checkbutton(self.opt_row, text="内側を薄く塗る", variable=self.v_fill)
-        self.cb_glass = ttk.Checkbutton(self.opt_row, text="ガラスの蓋(閉じた状態に反射を重ねる)", variable=self.v_glass)
-        self.f_flaps = ttk.Frame(self.opt_row)
-        ttk.Label(self.f_flaps, text="閉じた状態で閉じている蓋").pack(side="left")
-        ttk.Combobox(self.f_flaps, textvariable=self.v_flaps, values=["1枚", "2枚", "3枚", "4枚"], state="readonly",
-                     width=5).pack(side="left", padx=4)
-        self.cb_pvis = ttk.Checkbutton(self.opt_row, text="閉じた状態でも口を開けて中を見せる", variable=self.v_pvis)
         r += 1
         fo = ttk.LabelFrame(left, text="開く合図", padding=6)
         fo.grid(row=r, column=0, columnspan=3, sticky="we", pady=6)
@@ -3728,9 +3912,9 @@ class SettingsDialog(tk.Toplevel):
         ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
 
         self.v_skin.trace_add("write", self._on_skin)
-        for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_fill, self.v_top, self.v_cell, self.v_open,
+        for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_top, self.v_cell, self.v_open,
                   self.v_showname, self.v_plmode, self.v_pln, self.v_launch,
-                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_glass, self.v_auto, self.v_flaps, self.v_pvis):
+                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_auto):
             v.trace_add("write", self._changed)
         self.reload_list()
         self._sync_options(d["skin"])
@@ -3766,19 +3950,22 @@ class SettingsDialog(tk.Toplevel):
                               bd=2, padx=2, pady=3, command=cmd)
 
     def _sync_options(self, skin):
-        """スキンに意味のある設定だけを出す(内側を塗る=ラインだけ、ガラス蓋=木箱・缶箱だけ)。行の高さは変えない。"""
-        self.cb_fill.pack_forget()
-        self.cb_glass.pack_forget()
-        self.f_flaps.pack_forget()
-        self.cb_pvis.pack_forget()
-        if skin == "carton":
-            self.f_flaps.pack(side="left")
-        elif skin == "pbag":
-            self.cb_pvis.pack(side="left")
-        if skin == "line":
-            self.cb_fill.pack(side="left")
-        elif skin in ("wood", "tin"):
-            self.cb_glass.pack(side="left")
+        """スキンのオプションを、名前で選ぶプルダウンとして並べる(スキンが変わったときに作り直す)。"""
+        self._opt_skin = skin
+        for w in self.opt_row.winfo_children():
+            w.destroy()
+        self.v_opts = {}
+        cur = self.box.d.get("opts", {})
+        groups = option_groups(skin)
+        for g, ch, df in groups:
+            var = tk.StringVar(value=cur.get(g) if cur.get(g) in ch else df)
+            self.v_opts[g] = var
+            row = ttk.Frame(self.opt_row)
+            row.pack(fill="x", pady=1)
+            ttk.Label(row, text=g, width=8).pack(side="left")
+            ttk.Combobox(row, textvariable=var, values=ch, state="readonly", width=16).pack(side="left")
+            var.trace_add("write", self._changed)
+        self.opt_row.configure(height=max(28, 28 * len(groups)))
 
     def _sync_size(self):
         try:
@@ -3821,14 +4008,13 @@ class SettingsDialog(tk.Toplevel):
         d["skin"] = SKIN_BY_LABEL.get(self.v_skin.get(), "simple")
         names = variant_names(d["skin"])
         d["theme"] = self.v_theme.get() if self.v_theme.get() in names else names[0]
-        self._sync_options(d["skin"])
-        d["fill"] = bool(self.v_fill.get())
-        d["glass"] = bool(self.v_glass.get())
-        try:
-            d["carton_flaps"] = max(1, min(4, int(self.v_flaps.get()[0])))
-        except (ValueError, IndexError):
-            pass
-        d["pbag_visible"] = bool(self.v_pvis.get())
+        if d["skin"] != self._opt_skin:
+            self._sync_options(d["skin"])
+        o = dict(d.get("opts", {}))
+        for g, var in self.v_opts.items():
+            o[g] = var.get()
+        d["opts"] = o
+        normalize_opts(d)
         d["close_leave"] = bool(self.v_cleave.get())
         d["close_outside"] = bool(self.v_coutside.get())
         d["close_blank"] = bool(self.v_cblank.get())
