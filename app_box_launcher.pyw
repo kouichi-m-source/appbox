@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.0.1"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -1665,6 +1665,8 @@ def _skin_chest(W, H, ref, v, seed, fill, kind, opt=None):
 
 
 # ---------------- 段ボール箱 ----------------
+# 閉じた状態で開いている右・下の蓋の角度: (外側の辺の両端が、箱に接する辺からずれる量。出幅を1とした割合。+は下/右)
+CARTON_RB = {"R": (1.5, 0.9, 1.6), "B": (1.5, 0.9, 1.6)}
 KR_OL = (96, 58, 28)      # 段ボールの輪郭線(参考画像の濃い茶)
 
 
@@ -1733,7 +1735,9 @@ def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
     if opt:
         n = max(0, min(4, int(opt.get("carton_flaps", 2))))
     dx, dy, mg = int(W * 0.09), int(H * 0.09), 7
-    X0, Y0, X1, Y1 = mg, mg, W - mg - dx, H - mg - dy
+    ex_r, ex_b = CARTON_RB["R"][2], CARTON_RB["B"][2]      # 開いた蓋の出幅(面の奥行きを1とした割合)
+    X0, Y0 = mg, mg                                        # 上・左の開いた蓋の出幅は同じ(細い)
+    X1, Y1 = W - mg - int(dx * max(1.0, ex_r)), H - mg - int(dy * max(1.0, ex_b))
     wall = 0                              # 閉じた状態では、箱の縁(開口の枠)は描かない
     ox0, oy0, ox1, oy1 = X0 + wall, Y0 + wall, X1 - wall, Y1 - wall
     horiz = (ox1 - ox0) >= (oy1 - oy0)
@@ -1746,15 +1750,18 @@ def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
     B, F = _Cv(W, H), _Cv(W, H)
     # 右と下の壁(斜めから見えている外側の面)
     B.poly([(X1, Y0), (X1 + dx, Y0 + dy), (X1 + dx, Y1 + dy), (X1, Y1)], (140, 98, 56, 255), KR_OL + (255,), 1)
-    B.poly([(X0, Y1), (X1, Y1), (X1 + dx, Y1 + dy), (X0 + dx, Y1 + dy)], (150, 108, 62, 255), KR_OL + (255,), 1)
+    B.poly([(X0, Y1), (X1, Y1), (X1 + dx, Y1 + dy), (X0 + dx, Y1 + dy)], (132, 92, 52, 255), KR_OL + (255,), 1)
     # 開いている蓋は、外側の辺が箱に接する辺より短い台形。光は左上から: 上・左は明るく、右・下は暗い
     ofa = max(5, int(mg * 1.1))
-    kk_, ss_ = dy * 0.30, dy * 0.50
+    wl_ = X0 - 1                         # 左の蓋の出幅
     k2_, sh_ = dx * 0.30, dx * 0.40
     outer = {"T": ([(X0, Y0), (X1, Y0), (X1 - ofa, 1), (X0 + ofa, 1)], (246, 208, 152)),
-             "L": ([(X0, Y0), (X0, Y1), (1, Y1 - ofa), (1, Y0 + ofa)], (238, 198, 140)),
-             "R": ([(X1, Y0), (X1 + dx, Y0 + kk_ - ss_), (X1 + dx, Y1 - kk_ - ss_), (X1, Y1)], (178, 130, 80)),
-             "B": ([(X0, Y1), (X1, Y1), (X1 - k2_ + sh_, Y1 + dy), (X0 + k2_ + sh_, Y1 + dy)], (166, 120, 72))}
+             # 左右の蓋は、指示画像の角度に合わせる: 外へ向かって下がり、上の辺はやや急、下の辺はやや緩い
+             "L": ([(X0, Y0), (X0, Y1), (1, min(H - 1, Y1 + wl_ * 0.86)), (1, Y0 + wl_ * 1.1)], (238, 198, 140)),
+             "R": ([(X1, Y0), (X1, Y1), (X1 + dx * ex_r, min(H - 1, Y1 + dx * CARTON_RB["R"][1])),
+                    (X1 + dx * ex_r, max(1, Y0 + dx * CARTON_RB["R"][0]))], (190, 142, 88)),
+             "B": ([(X0, Y1), (X1, Y1), (min(W - 1, X1 + dy * CARTON_RB["B"][1]), Y1 + dy * ex_b),
+                    (max(1, X0 + dy * CARTON_RB["B"][0]), Y1 + dy * ex_b)], (176, 130, 80))}
     for s_ in order:
         if s_ not in closed:
             B.poly(outer[s_][0], outer[s_][1] + (255,), KR_OL + (255,), 1)
@@ -1771,7 +1778,11 @@ def _skin_carton(W, H, ref, v, seed, fill, kind, opt=None):
 
     def flap(nm):
         x0, y0, x1, y1 = boxes[nm]
-        F.shadow([(x0 + 2, y0 + 3), (x1 + 2, y0 + 3), (x1 + 2, y1 + 3), (x0 + 2, y1 + 3)], 80, 2)
+        # 影は、左上からの光で上・左の蓋の内側(右・下)にだけ落とす。右と下の側面には落とさない
+        if nm == "T":
+            F.shadow([(x0 + 3, y1), (x1 - 4, y1), (x1 - 4, y1 + 3), (x0 + 3, y1 + 3)], 80, 2)
+        elif nm == "L":
+            F.shadow([(x1, y0 + 3), (x1 + 3, y0 + 3), (x1 + 3, y1 - 4), (x1, y1 - 4)], 80, 2)
         col = (196, 152, 98) if nm in minor else (214, 170, 114)
         F.rect((x0, y0, x1, y1), col + (255,), KR_OL + (255,), 1)
         if nm == "T" and (x1 - x0) > 60 and (y1 - y0) > 22:      # 送り状のシール
