@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "0.9.1"
+APP_VERSION = "1.0.0"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -4538,7 +4538,8 @@ class App:
             log_exc("relocate startmenu")
         try:
             self.save()
-            subprocess.Popen([dst, "--relocated", "--cleanup", sys.executable], close_fds=True,
+            # 作業フォルダを移し先にする(指定しないと、元のexeのフォルダを掴んだままになり、削除できない)
+            subprocess.Popen([dst, "--relocated", "--cleanup", sys.executable], close_fds=True, cwd=os.path.dirname(dst),
                              creationflags=0x00000008 | 0x00000200)     # DETACHED_PROCESS | NEW_PROCESS_GROUP
         except Exception as e:
             log_exc("relocate launch")
@@ -4790,7 +4791,19 @@ def _single_instance(wait=0.0):
     return True
 
 
+def _leave_start_folder():
+    """起動したフォルダ(解凍したフォルダなど)を、作業フォルダとして掴んだままにしない。掴んでいると、そのフォルダを消せない。"""
+    for d in (DATA_DIR, os.path.expanduser("~")):
+        try:
+            os.makedirs(d, exist_ok=True)
+            os.chdir(d)
+            return
+        except OSError:
+            continue
+
+
 def main():
+    _leave_start_folder()
     if not _single_instance(wait=15.0 if "--relocated" in sys.argv else 0.0):
         try:
             r = tk.Tk()
