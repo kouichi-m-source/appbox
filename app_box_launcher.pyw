@@ -4394,10 +4394,21 @@ class SettingsDialog(tk.Toplevel):
         else:
             self._changed()
 
+    def _view_sig(self, cell):
+        """見た目に関わる設定の一覧。これが変わらない変更(名前だけ書き換えたとき)は、箱やトレイを作り直さない。"""
+        d = self.box.d
+        keys = ("style", "w", "h", "skin", "theme", "opts", "fill", "glass", "carton_flaps", "pbag_visible", "topmost",
+                "open_on", "show_name", "pl_mode", "pl_n", "close_leave", "close_outside", "close_blank")
+        sig = [repr(d.get(k)) for k in keys] + [cell]
+        if d.get("show_name"):
+            sig.append(d.get("name"))        # 名前をトレイに表示するときだけ、名前も見た目に関わる
+        return tuple(sig)
+
     def _changed(self, *_):
         if self._busy:
             return
         d = self.box.d
+        before = self._view_sig(self.box.app.cfg["cell"])
         try:
             w, h, cell = int(self.v_w.get()), int(self.v_h.get()), int(self.v_cell.get())
         except (tk.TclError, ValueError):
@@ -4433,6 +4444,11 @@ class SettingsDialog(tk.Toplevel):
         self.box.app.cfg["launch"] = self.v_launch.get() if self.v_launch.get() in ("auto", "single", "double") else "auto"
         cell = max(56, min(200, cell))
         self.title("%s の設定" % d["name"])
+        if self._view_sig(cell) == before and cell == self.box.app.cfg["cell"]:
+            # 名前だけの変更など。箱やトレイを作り直すと、入力中の欄から外れてしまうので、保存だけにする
+            self.box.app.save()
+            return
+        fw = self.focus_get()
         if cell != self.box.app.cfg["cell"]:
             self.box.app.cfg["cell"] = cell
             self.box.app.refresh_all()
@@ -4442,6 +4458,14 @@ class SettingsDialog(tk.Toplevel):
         if self.box.panel:                 # 開いたまま、変更を反映する
             self.box.close_panel(reshow=False)
             self.box.open_panel(force=True)
+            if fw is not None:             # トレイを開き直すと、入力の位置がトレイへ移るので、元の欄に戻す
+                def back(w=fw):
+                    try:
+                        if w.winfo_exists():
+                            w.focus_force()
+                    except tk.TclError:
+                        pass
+                self.after(30, back)
 
     def _fit_desktop(self):
         px = desktop_cell_px()
