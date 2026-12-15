@@ -7,7 +7,7 @@ AppBox ランチャー
 
 ・閉じた状態のサイズ: 1×1 / 2×1(横長) / 1×2(縦長) / 2×2 など自由
 ・並べ方: 整列 / 重ね並べ / 放り込み(設定画面で切り替え)
-・枠と背景: シンプル / ライン / 木箱 / 缶箱 / 氷・ガラス / 布袋(閉じた状態も開いた状態も同じ見た目)
+・スキン: シンプル / ライン / 木箱 / 缶箱 / 氷・ガラス / 布袋(閉じた状態も開いた状態も同じ見た目)
 ・容器は何個でも作れる。右クリックで設定・追加・削除
 
 必要なもの: Python 3.9 以上 + Pillow (pip install pillow)
@@ -2531,7 +2531,7 @@ def new_container(index=0):
         "topmost": False,
         "open_on": "click",
         "show_name": False,
-        "close_leave": False, "close_outside": False, "close_blank": False,
+        "close_leave": False, "close_outside": False, "close_blank": True,
         "glass": False,
         "carton_flaps": 2, "pbag_visible": True, "opts": {},
         "pl_mode": "square", "pl_n": 3,
@@ -3135,7 +3135,7 @@ def _help_skin():
             "  ・見本: skins_sample\\sample_note、textures_sample\\sample_linen") % (SKINS_DIR, TEXTURES_DIR, SKINS_DIR, TEXTURES_DIR)
 
 
-def show_help(parent, start=0):
+def show_help(parent, start=0, restart=None):
     """読むだけのヘルプ。1つのウィンドウに、3つの項目をタブで並べる。"""
     tabs = [("ファイル構成", _help_files(), DATA_DIR), ("アンインストールのしかた", _help_uninstall(), None),
             ("スキン追加のルール", _help_skin(), SKINS_DIR)]
@@ -3170,6 +3170,12 @@ def show_help(parent, start=0):
             messagebox.showerror("保存できませんでした", str(e), parent=win)
             return
         messagebox.showinfo("保存しました", "%s\n\nこのファイルと作りたいテーマを、AIに渡してください。" % path, parent=win)
+    def do_restart():
+        if restart is None:
+            return
+        if messagebox.askyesno("アプリ再起動", "AppBoxを再起動します。追加したスキンが反映されます。\nよろしいですか?", parent=win):
+            restart()
+    btn_rs = ttk.Button(bf, text="アプリ再起動", command=do_restart)
     btn = ttk.Button(bf, text="フォルダを開く", command=opn)
     btn_md = ttk.Button(bf, text="AI用の指示書(MD)を保存…", command=save_md)
     ttk.Button(bf, text="閉じる", command=win.destroy).pack(side="right")
@@ -3193,8 +3199,11 @@ def show_help(parent, start=0):
         else:
             btn.pack_forget()
         btn_md.pack_forget()
+        btn_rs.pack_forget()
         if i == 2:
             btn_md.pack(side="left", padx=(6, 0))
+            if restart is not None:
+                btn_rs.pack(side="left", padx=(6, 0))
     nb.bind("<<NotebookTabChanged>>", on_tab)
     nb.select(start)
     on_tab()
@@ -3424,18 +3433,18 @@ class Box:
     # --- 右クリックメニュー
     def _menu(self, e):
         m = tk.Menu(self.panel or self.win, tearoff=0)
-        m.add_command(label="閉じる" if self.panel else "開く", command=self._toggle_panel)
+        if self.d["style"] == "pile":
+            m.add_command(label="配置を振り直す", command=self.reshuffle)
         m.add_command(label="設定…", command=self.open_settings)
+        m.add_separator()
         m.add_command(label="ファイルを追加…", command=self.add_dialog)
         m.add_command(label="専用フォルダを開く", command=self.open_folder)
-        if self.d["style"] == "pile":
-            m.add_command(label="配置をふり直す", command=self.reshuffle)
-        m.add_command(label="アイコンを読み込み直す", command=self.reload_icons)
-        m.add_separator()
         m.add_command(label="新しい容器を作る", command=self.app.new_box)
         m.add_command(label="この容器を削除", command=lambda: self.app.remove_box(self))
+        m.add_command(label="アイコンを読み込み直す", command=self.reload_icons)
         m.add_separator()
         m.add_command(label="アプリを片付ける…", command=self.app.tidy_up)
+        m.add_command(label="閉じる" if self.panel else "開く", command=self._toggle_panel)
         m.add_command(label="AppBoxを終了", command=self.app.quit)
         m.add_separator()
         m.add_command(label="AppBox v%s / ドロップ受け入れ: %s" % (APP_VERSION, "有効" if HAS_DND else "無効(pip install tkinterdnd2)"),
@@ -4219,7 +4228,7 @@ class SettingsDialog(tk.Toplevel):
         for key, label, hint in STYLES:
             ttk.Radiobutton(fs, text="%s(%s)" % (label, hint), value=key, variable=self.v_style).pack(anchor="w")
         r += 1
-        fk = ttk.LabelFrame(left, text="枠と背景(閉じた状態も開いた状態も同じ見た目)", padding=6)
+        fk = ttk.LabelFrame(left, text="スキン", padding=6)
         fk.grid(row=r, column=0, columnspan=3, sticky="we", pady=2)
         ttk.Label(fk, text="見た目").grid(row=0, column=0, sticky="w")
         ttk.Combobox(fk, textvariable=self.v_skin, values=[l for _, l, _ in SKIN_LIST], state="readonly",
@@ -4306,10 +4315,14 @@ class SettingsDialog(tk.Toplevel):
         if IS_WIN:
             ttk.Checkbutton(right, text="Windowsの起動時に自動で起動する(全体の設定)", variable=self.v_auto).pack(
                 anchor="w", pady=(4, 0))
-        ttk.Button(right, text="ヘルプ(ファイル構成・アンインストール・スキン追加)", command=lambda: show_help(self)).pack(
+        ttk.Button(right, text="ヘルプ(ファイル構成・アンインストール・スキン追加)", command=lambda: show_help(self, restart=box.app.restart)).pack(
             fill="x", pady=(10, 0))
-        ttk.Label(right, text="変更はすぐ反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
-        ttk.Button(right, text="閉じる", command=self.destroy).pack(anchor="e", pady=(6, 0))
+        ttk.Label(right, text="変更は「設定反映」を押すと反映されます", foreground="#666").pack(anchor="w", pady=(8, 0))
+        bb = ttk.Frame(right)
+        bb.pack(anchor="e", pady=(6, 0))
+        self.btn_apply = ttk.Button(bb, text="設定反映", command=self._apply, state="disabled")
+        self.btn_apply.pack(side="left", padx=(0, 6))
+        ttk.Button(bb, text="閉じる", command=self.destroy).pack(side="left")
 
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_top, self.v_cell, self.v_open,
@@ -4389,6 +4402,8 @@ class SettingsDialog(tk.Toplevel):
         skin = SKIN_BY_LABEL.get(self.v_skin.get(), "simple")
         names = variant_names(skin)
         self.cb_theme.configure(values=names)
+        if skin != self._opt_skin:
+            self._sync_options(skin)
         if self.v_theme.get() not in names:
             self.v_theme.set(names[0])  # ここで _changed も呼ばれる
         else:
@@ -4405,22 +4420,33 @@ class SettingsDialog(tk.Toplevel):
         return tuple(sig)
 
     def _changed(self, *_):
+        """項目を変えただけでは反映しない。「設定反映」を押したときに、_apply で反映する。"""
+        if self._busy:
+            return
+        self._sync_size()
+        self._sync_pl()
+        try:
+            self.btn_apply.configure(state="normal")
+        except tk.TclError:
+            pass
+
+    def _apply(self):
         if self._busy:
             return
         d = self.box.d
         before = self._view_sig(self.box.app.cfg["cell"])
         try:
             w, h, cell = int(self.v_w.get()), int(self.v_h.get()), int(self.v_cell.get())
+            int(self.v_pln.get())
         except (tk.TclError, ValueError):
-            return  # 入力途中
+            messagebox.showinfo(APP_NAME, "マス数や大きさの欄には、数字を入れてください。", parent=self)
+            return
         d["name"] = self.v_name.get().strip()[:40] or d["name"]
         d["style"] = self.v_style.get() if self.v_style.get() in STYLE_KEYS else "grid"
         d["w"], d["h"] = max(1, min(MAX_CELLS, w)), max(1, min(MAX_CELLS, h))
         d["skin"] = SKIN_BY_LABEL.get(self.v_skin.get(), "simple")
         names = variant_names(d["skin"])
         d["theme"] = self.v_theme.get() if self.v_theme.get() in names else names[0]
-        if d["skin"] != self._opt_skin:
-            self._sync_options(d["skin"])
         o = dict(d.get("opts", {}))
         for g, var in self.v_opts.items():
             o[g] = var.get()
@@ -4444,8 +4470,9 @@ class SettingsDialog(tk.Toplevel):
         self.box.app.cfg["launch"] = self.v_launch.get() if self.v_launch.get() in ("auto", "single", "double") else "auto"
         cell = max(56, min(200, cell))
         self.title("%s の設定" % d["name"])
+        self.btn_apply.configure(state="disabled")
         if self._view_sig(cell) == before and cell == self.box.app.cfg["cell"]:
-            # 名前だけの変更など。箱やトレイを作り直すと、入力中の欄から外れてしまうので、保存だけにする
+            # 名前だけの変更など。見た目は変わらないので、保存だけにする
             self.box.app.save()
             return
         fw = self.focus_get()
@@ -4520,6 +4547,13 @@ class App:
         fams = set(tkfont.families(self.root))
         self.ui_family = next((f for f in ("Yu Gothic UI", "Meiryo UI", "Segoe UI") if f in fams), "TkDefaultFont")
         self.cfg = load_config()
+        if self.cfg.get("first_run"):
+            # 初回起動の既定値: 1マスの大きさはデスクトップのアイコン間隔に合わせ、Windows起動時の自動起動をオンにする
+            px = desktop_cell_px()
+            if px:
+                self.cfg["cell"] = _clamp(px, 56, 200, 96)
+            if IS_WIN:
+                autostart_set(True)
         self.boxes = []
         self.tray = None
         self._empty = None
@@ -4530,7 +4564,7 @@ class App:
         autostart_refresh()
         self.start_tray()
         self._update_empty()
-        if relocation_applies(declined=self.cfg.get("relocate") == "declined") and "--relocated" not in sys.argv:
+        if relocation_applies(declined=self.cfg.get("relocate") == "declined") and "--relocated" not in sys.argv and "--restart" not in sys.argv:
             self.root.after(900, self.offer_relocation)
 
     def _cb_exc(self, et, ev, tb):
@@ -4790,6 +4824,24 @@ class App:
         for b in self.boxes:
             b.refresh()
 
+    def restart(self):
+        """AppBoxを起動し直す(追加したスキンの読み込みなど)。新しいプロセスは、このプロセスの終了を待ってから動く。"""
+        try:
+            if getattr(sys, "frozen", False):
+                cmd = [sys.executable, "--restart"]
+            else:
+                exe = sys.executable
+                if IS_WIN and exe.lower().endswith("python.exe") and os.path.exists(exe[:-10] + "pythonw.exe"):
+                    exe = exe[:-10] + "pythonw.exe"
+                cmd = [exe, os.path.abspath(__file__), "--restart"]
+            kw = {"creationflags": 0x08000000 | 0x00000008} if IS_WIN else {}
+            subprocess.Popen(cmd, close_fds=True, cwd=DATA_DIR if os.path.isdir(DATA_DIR) else None, **kw)
+        except Exception as e:
+            log_exc("restart")
+            messagebox.showwarning(APP_NAME, "再起動できませんでした。\n%s\nいちど終了して、起動し直してください。" % e)
+            return
+        self.quit()
+
     def quit(self):
         self.save()
         if self.tray is not None:
@@ -4839,7 +4891,7 @@ def _leave_start_folder():
 
 def main():
     _leave_start_folder()
-    if not _single_instance(wait=15.0 if "--relocated" in sys.argv else 0.0):
+    if not _single_instance(wait=15.0 if ("--relocated" in sys.argv or "--restart" in sys.argv) else 0.0):
         try:
             r = tk.Tk()
             r.withdraw()
