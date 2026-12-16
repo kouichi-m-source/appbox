@@ -2535,6 +2535,7 @@ def new_container(index=0):
         "glass": False,
         "carton_flaps": 2, "pbag_visible": True, "opts": {},
         "pl_mode": "square", "pl_n": 3,
+        "anchor_c": 0, "anchor_o": 0,
         "seed": random.randrange(1, 10 ** 6),
         "items": [],
     }
@@ -2582,6 +2583,8 @@ def load_config():
             normalize_opts(d)
             d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
             d["pl_n"] = _clamp(c.get("pl_n", 3), 1, 20, 3)
+            d["anchor_c"] = _clamp(c.get("anchor_c", 0), 0, 8, 0)
+            d["anchor_o"] = _clamp(c.get("anchor_o", 0), 0, 8, 0)
             d["seed"] = _clamp(c.get("seed", d["seed"]), 1, 10 ** 9, d["seed"])
             d["items"] = [str(p) for p in c.get("items", []) if isinstance(p, str)]
             cfg["containers"].append(d)
@@ -3954,7 +3957,10 @@ class Box:
                     self.close_panel()
                     return
                 if q["moved"]:
-                    self.d["x"], self.d["y"] = p.winfo_x(), p.winfo_y()
+                    # トレイを動かしたら、合わせ点が重なる位置へ箱も動かす
+                    _cx, _cy = anchor_offset(self.d.get("anchor_c", 0), self._box_rect[2], self._box_rect[3])
+                    _ox, _oy = anchor_offset(self.d.get("anchor_o", 0), PW, PH)
+                    self.d["x"], self.d["y"] = p.winfo_x() + _ox - _cx, p.winfo_y() + _oy - _cy
                     try:
                         self.win.geometry("+%d+%d" % (self.d["x"], self.d["y"]))
                     except tk.TclError:
@@ -3999,8 +4005,12 @@ class Box:
         self._dnd_register(cv)
 
         vx, vy, vw, vh = self._screen_box()
-        x = max(vx + 8, min(self._box_rect[0], vx + vw - PW - 8))
-        y = max(vy + 8, min(self._box_rect[1], vy + vh - PH - 56))
+        # 閉じた箱の合わせ点(anchor_c)が、開いたトレイの合わせ点(anchor_o)に重なる位置。画面外に出るときだけずらす
+        _bx, _by, _bw, _bh = self._box_rect
+        _cx, _cy = anchor_offset(self.d.get("anchor_c", 0), _bw, _bh)
+        _ox, _oy = anchor_offset(self.d.get("anchor_o", 0), PW, PH)
+        x = max(vx + 8, min(_bx + _cx - _ox, vx + vw - PW - 8))
+        y = max(vy + 8, min(_by + _cy - _oy, vy + vh - PH - 56))
         p.geometry("+%d+%d" % (x, y))
         p.bind("<Escape>", lambda _e: self.close_panel())
         self.panel = p
@@ -4177,6 +4187,49 @@ class Box:
         self.win.destroy()
 
 
+def anchor_offset(a, w, h):
+    """9つの合わせ点(0=左上, 1=上中央, 2=右上, 3=左中央, 4=中央, 5=右中央, 6=左下, 7=下中央, 8=右下)の、四角の中での位置。"""
+    a = a if isinstance(a, int) and 0 <= a <= 8 else 0
+    return (a % 3) * w / 2.0, (a // 3) * h / 2.0
+
+
+class AnchorPicker(tk.Canvas):
+    """正方形に並べた9つの点から、合わせ点を1つ選ぶ部品。"""
+    SZ = 66
+
+    def __init__(self, parent, var):
+        super().__init__(parent, width=self.SZ, height=self.SZ, bg="#ffffff", highlightthickness=1,
+                         highlightbackground="#8a8a8a", cursor="hand2")
+        self.var = var
+        self.bind("<Button-1>", self._click)
+        var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _pos(self, i):
+        m = 12
+        return m + (i % 3) * (self.SZ - 2 * m) / 2.0, m + (i // 3) * (self.SZ - 2 * m) / 2.0
+
+    def _draw(self):
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return
+        try:
+            cur = int(self.var.get())
+        except (tk.TclError, ValueError):
+            cur = 0
+        for i in range(9):
+            x, y = self._pos(i)
+            if i == cur:
+                self.create_oval(x - 7, y - 7, x + 7, y + 7, fill="#2f6fd0", outline="#1b4a96", width=2)
+            else:
+                self.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#b9b9b9", outline="")
+
+    def _click(self, e):
+        best = min(range(9), key=lambda i: (self._pos(i)[0] - e.x) ** 2 + (self._pos(i)[1] - e.y) ** 2)
+        self.var.set(best)
+
+
 # ---------------------------------------------------------------- 設定画面
 class SettingsDialog(tk.Toplevel):
     PRESETS = [("1×1", 1, 1), ("2×1 横長", 2, 1), ("3×1 横長", 3, 1),
@@ -4211,6 +4264,8 @@ class SettingsDialog(tk.Toplevel):
         self.v_pln = tk.IntVar(value=d.get("pl_n", 3))
         self.v_launch = tk.StringVar(value=box.app.cfg.get("launch", "auto"))
         self.v_cell = tk.IntVar(value=box.app.cfg["cell"])
+        self.v_ac = tk.IntVar(value=d.get("anchor_c", 0))
+        self.v_ao = tk.IntVar(value=d.get("anchor_o", 0))
 
         top = ttk.Frame(self, padding=(10, 10, 10, 0))
         top.grid(row=0, column=0, columnspan=2, sticky="we")
@@ -4250,11 +4305,21 @@ class SettingsDialog(tk.Toplevel):
         for key, label, hint in OPEN_ON:
             ttk.Radiobutton(fo, text="%s(%s)" % (label, hint), value=key, variable=self.v_open).pack(anchor="w")
         r += 1
+        fa = ttk.LabelFrame(left, text="開きかた(閉じた箱の点を、開いたトレイの点に合わせる)", padding=(6, 2, 6, 4))
+        fa.grid(row=r, column=0, columnspan=3, sticky="we", pady=(6, 0))
+        ttk.Label(fa, text="閉じ").grid(row=0, column=0)
+        ttk.Label(fa, text="開").grid(row=0, column=2)
+        AnchorPicker(fa, self.v_ac).grid(row=1, column=0, padx=(24, 0))
+        ttk.Label(fa, text="  →  ").grid(row=1, column=1)
+        AnchorPicker(fa, self.v_ao).grid(row=1, column=2)
+        ttk.Label(fa, text="画面外に出るときだけ\n自動でずれます", foreground="#666").grid(
+            row=1, column=3, padx=8, sticky="s")
+        r += 1
         fl = ttk.LabelFrame(left, text="入っているアプリ(ドラッグで順番を入れ替え)", padding=6)
         fl.grid(row=r, column=0, columnspan=3, sticky="we", pady=(8, 0))
         lf = ttk.Frame(fl)
         lf.pack()
-        self.lb = tk.Listbox(lf, width=44, height=7, selectmode="extended", activestyle="none")
+        self.lb = tk.Listbox(lf, width=44, height=5, selectmode="extended", activestyle="none")
         sb = ttk.Scrollbar(lf, orient="vertical", command=self.lb.yview)
         self.lb.config(yscrollcommand=sb.set)
         self.lb.pack(side="left")
@@ -4330,7 +4395,7 @@ class SettingsDialog(tk.Toplevel):
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_top, self.v_cell, self.v_open,
                   self.v_showname, self.v_plmode, self.v_pln, self.v_launch,
-                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_auto):
+                  self.v_cleave, self.v_coutside, self.v_cblank, self.v_auto, self.v_ac, self.v_ao):
             v.trace_add("write", self._changed)
         self.reload_list()
         self._sync_options(d["skin"])
@@ -4416,7 +4481,8 @@ class SettingsDialog(tk.Toplevel):
         """見た目に関わる設定の一覧。これが変わらない変更(名前だけ書き換えたとき)は、箱やトレイを作り直さない。"""
         d = self.box.d
         keys = ("style", "w", "h", "skin", "theme", "opts", "fill", "glass", "carton_flaps", "pbag_visible", "topmost",
-                "open_on", "show_name", "pl_mode", "pl_n", "close_leave", "close_outside", "close_blank")
+                "open_on", "show_name", "pl_mode", "pl_n", "close_leave", "close_outside", "close_blank",
+                "anchor_c", "anchor_o")
         sig = [repr(d.get(k)) for k in keys] + [cell]
         if d.get("show_name"):
             sig.append(d.get("name"))        # 名前をトレイに表示するときだけ、名前も見た目に関わる
@@ -4458,6 +4524,8 @@ class SettingsDialog(tk.Toplevel):
         d["close_leave"] = bool(self.v_cleave.get())
         d["close_outside"] = bool(self.v_coutside.get())
         d["close_blank"] = bool(self.v_cblank.get())
+        d["anchor_c"] = _clamp(self.v_ac.get(), 0, 8, 0)
+        d["anchor_o"] = _clamp(self.v_ao.get(), 0, 8, 0)
         self._sync_size()
         self._sync_pl()
         if IS_WIN and bool(self.v_auto.get()) != autostart_get():
