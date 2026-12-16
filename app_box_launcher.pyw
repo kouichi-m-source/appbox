@@ -3719,6 +3719,7 @@ class Box:
         sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
         l, t, r, b = skin_insets(skin, cell, extra=10)
         header = 20 if self.d.get("show_name") else 0
+        ins_r = r
         max_rows = max(1, (sh - 120 - (t + b + header)) // cell)
         max_cols = max(1, (sw - 80 - l - r) // cell)
         cols, rows = self._cells_for(n, max_cols, max_rows)
@@ -3878,6 +3879,8 @@ class Box:
             if i is None:
                 gx, gy = e.x - l, e.y - top0
                 blank = 0 <= gx < cols * cell and 0 <= gy < rows * cell      # 縁でもアプリでもない内側
+                if header and l <= e.x < PW - ins_r and t <= e.y < top0:
+                    blank = True            # 「箱の名前を上端に表示する」ときの名前の帯も、左から右まで空白として扱う
                 st["p"] = {"k": "edge", "x": e.x_root, "y": e.y_root, "px": p.winfo_x(), "py": p.winfo_y(),
                            "moved": False, "blank": blank}
             else:
