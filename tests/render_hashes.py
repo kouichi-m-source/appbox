@@ -47,6 +47,7 @@ def compare(before, after):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")    # Windowsの既定の文字コードでは日本語を出せない
     if sys.argv[1] == "--compare":
         compare(sys.argv[2], sys.argv[3])
     else:
