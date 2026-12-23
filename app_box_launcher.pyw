@@ -45,7 +45,7 @@ except Exception:
 
 IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.2"
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
     DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
@@ -2617,6 +2617,8 @@ def load_config():
             raise ValueError("設定の形式が違います")
         cfg["cell"] = _clamp(raw.get("cell", 96), 56, 200, 96)
         cfg["launch"] = raw.get("launch") if raw.get("launch") in ("auto", "single", "double") else "auto"
+        if raw.get("relocate") == "declined":    # 「移さない」を選んだ記録
+            cfg["relocate"] = "declined"
         for i, c in enumerate(raw.get("containers", [])):
             try:
                 cfg["containers"].append(_container_from(i, c))
