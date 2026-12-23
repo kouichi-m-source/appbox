@@ -2549,49 +2549,93 @@ def _clamp(v, lo, hi, default):
     return max(lo, min(hi, v))
 
 
+BROKEN_PREFIX = "config.broken-"
+
+
+def backup_broken_config():
+    """読み込めない設定を、上書きされる前に別名でコピーする。コピー先を返す(失敗したらNone)。"""
+    base = os.path.join(DATA_DIR, BROKEN_PREFIX + time.strftime("%Y%m%d-%H%M%S"))
+    path, n = base + ".json", 1
+    while os.path.exists(path):
+        n += 1
+        path = "%s-%d.json" % (base, n)
+    try:
+        shutil.copy2(CONFIG_PATH, path)
+    except OSError:
+        log_exc("backup_broken_config")
+        return None
+    return path
+
+
+def _container_from(i, c):
+    """保存されていた1箱分を読み込む。内容がおかしければ例外を出す。"""
+    d = new_container(i)
+    d["id"] = str(c.get("id", d["id"]))
+    d["name"] = str(c.get("name", d["name"]))[:40]
+    d["x"] = _clamp(c.get("x", d["x"]), -4000, 8000, d["x"])
+    d["y"] = _clamp(c.get("y", d["y"]), -4000, 8000, d["y"])
+    d["w"] = _clamp(c.get("w", 1), 1, MAX_CELLS, 1)
+    d["h"] = _clamp(c.get("h", 1), 1, MAX_CELLS, 1)
+    d["style"] = c.get("style") if c.get("style") in STYLE_KEYS else "grid"
+    d["skin"] = c.get("skin") if c.get("skin") in SKIN_KEYS else "simple"
+    names = variant_names(d["skin"])
+    d["theme"] = c.get("theme") if c.get("theme") in names else names[0]
+    d["fill"] = bool(c.get("fill", False))
+    d["topmost"] = bool(c.get("topmost", False))
+    d["open_on"] = c.get("open_on") if c.get("open_on") in OPEN_KEYS else "click"
+    d["show_name"] = bool(c.get("show_name", False))
+    old = c.get("close_on")      # 旧: 1つだけ選ぶ形式からの引き継ぎ
+    d["close_leave"] = bool(c.get("close_leave", old == "leave"))
+    d["close_outside"] = bool(c.get("close_outside", old == "outside"))
+    d["close_blank"] = bool(c.get("close_blank", False))
+    d["glass"] = bool(c.get("glass", False))
+    d["carton_flaps"] = _clamp(c.get("carton_flaps", 2), 0, 4, 2)
+    d["pbag_visible"] = bool(c.get("pbag_visible", True))
+    d["opts"] = c["opts"] if isinstance(c.get("opts"), dict) else opts_from_legacy(c)
+    normalize_opts(d)
+    d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
+    d["pl_n"] = _clamp(c.get("pl_n", 3), 1, 20, 3)
+    d["anchor_c"] = _clamp(c.get("anchor_c", 0), 0, 8, 0)
+    d["anchor_o"] = _clamp(c.get("anchor_o", 0), 0, 8, 0)
+    d["seed"] = _clamp(c.get("seed", d["seed"]), 1, 10 ** 9, d["seed"])
+    items = c.get("items", [])
+    if not isinstance(items, list):
+        raise ValueError("items がリストではありません")
+    d["items"] = [p for p in items if isinstance(p, str)]
+    return d
+
+
 def load_config():
+    """設定を読み込む。読めなかった部分があれば、cfg["load_error"] に入れる。
+    backup が None のときは控えを残せていないので、そのまま保存してはいけない。"""
     cfg = {"cell": 96, "launch": "auto", "containers": []}
+    skipped = 0
     try:
         with open(CONFIG_PATH, "r", encoding="utf-8") as f:
             raw = json.load(f)
+        if not isinstance(raw, dict) or not isinstance(raw.get("containers", []), list):
+            raise ValueError("設定の形式が違います")
         cfg["cell"] = _clamp(raw.get("cell", 96), 56, 200, 96)
         cfg["launch"] = raw.get("launch") if raw.get("launch") in ("auto", "single", "double") else "auto"
         for i, c in enumerate(raw.get("containers", [])):
-            d = new_container(i)
-            d["id"] = str(c.get("id", d["id"]))
-            d["name"] = str(c.get("name", d["name"]))[:40]
-            d["x"] = _clamp(c.get("x", d["x"]), -4000, 8000, d["x"])
-            d["y"] = _clamp(c.get("y", d["y"]), -4000, 8000, d["y"])
-            d["w"] = _clamp(c.get("w", 1), 1, MAX_CELLS, 1)
-            d["h"] = _clamp(c.get("h", 1), 1, MAX_CELLS, 1)
-            d["style"] = c.get("style") if c.get("style") in STYLE_KEYS else "grid"
-            d["skin"] = c.get("skin") if c.get("skin") in SKIN_KEYS else "simple"
-            names = variant_names(d["skin"])
-            d["theme"] = c.get("theme") if c.get("theme") in names else names[0]
-            d["fill"] = bool(c.get("fill", False))
-            d["topmost"] = bool(c.get("topmost", False))
-            d["open_on"] = c.get("open_on") if c.get("open_on") in OPEN_KEYS else "click"
-            d["show_name"] = bool(c.get("show_name", False))
-            old = c.get("close_on")      # 旧: 1つだけ選ぶ形式からの引き継ぎ
-            d["close_leave"] = bool(c.get("close_leave", old == "leave"))
-            d["close_outside"] = bool(c.get("close_outside", old == "outside"))
-            d["close_blank"] = bool(c.get("close_blank", False))
-            d["glass"] = bool(c.get("glass", False))
-            d["carton_flaps"] = _clamp(c.get("carton_flaps", 2), 0, 4, 2)
-            d["pbag_visible"] = bool(c.get("pbag_visible", True))
-            d["opts"] = c["opts"] if isinstance(c.get("opts"), dict) else opts_from_legacy(c)
-            normalize_opts(d)
-            d["pl_mode"] = c.get("pl_mode") if c.get("pl_mode") in PL_KEYS else "square"
-            d["pl_n"] = _clamp(c.get("pl_n", 3), 1, 20, 3)
-            d["anchor_c"] = _clamp(c.get("anchor_c", 0), 0, 8, 0)
-            d["anchor_o"] = _clamp(c.get("anchor_o", 0), 0, 8, 0)
-            d["seed"] = _clamp(c.get("seed", d["seed"]), 1, 10 ** 9, d["seed"])
-            d["items"] = [str(p) for p in c.get("items", []) if isinstance(p, str)]
-            cfg["containers"].append(d)
+            try:
+                cfg["containers"].append(_container_from(i, c))
+            except Exception:
+                skipped += 1
+                log_exc("load_config: %d番目の箱" % (i + 1))
     except FileNotFoundError:
         cfg["first_run"] = True
+        return cfg
+    except OSError:                     # ファイルを開けない(中身が壊れているとは限らない)
+        log_exc("load_config")
+        cfg["load_error"] = {"backup": None, "skipped": 0}
+        return cfg
     except Exception:
         log_exc("load_config")
+        cfg["load_error"] = {"backup": backup_broken_config(), "skipped": 0}
+        return cfg
+    if skipped:
+        cfg["load_error"] = {"backup": backup_broken_config(), "skipped": skipped}
     return cfg
 
 
@@ -2600,7 +2644,7 @@ def save_config(cfg):
         os.makedirs(DATA_DIR, exist_ok=True)
         tmp = CONFIG_PATH + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({k: v for k, v in cfg.items() if k != "first_run"}, f, ensure_ascii=False, indent=2)
+            json.dump({k: v for k, v in cfg.items() if k not in ("first_run", "load_error")}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, CONFIG_PATH)
     except Exception:
         log_exc("save_config")
@@ -3063,6 +3107,7 @@ def _help_files():
             "■ データの保存場所(すべてこの中)\n"
             "  %s\n"
             "    config.json … 箱の設定(中のアプリの場所を含むので、公開しないでください)\n"
+            "    config.broken-日時.json … 設定を読み込めなかったときの控え(同じく公開しないでください)\n"
             "    error.log   … エラーや起動の記録\n"
             "    boxes\\<箱のid>\\ … 箱に入れたファイルの実体(右クリック「専用フォルダを開く」で開けます)\n"
             "    skins\\<スキン名>\\ … 自作スキンの画像(あるときだけ)\n\n"
@@ -3083,7 +3128,7 @@ def _help_uninstall():
             "     ・すべての箱の中身をデスクトップへ戻す(1つでも戻せなければ中止)\n"
             "     ・箱を削除する\n"
             "     ・Windowsの自動起動の登録を解除する\n"
-            "     ・config.json と error.log を削除する\n"
+            "     ・config.json(控えの config.broken-*.json も含む)と error.log を削除する\n"
             "     ・AppBoxを終了する\n\n"
             "2. 本体の削除\n"
             "   ・専用の置き場所へ移した exe 版: 終了後に本体と、スタートメニューのショートカットも自動で削除されます。\n"
@@ -4618,6 +4663,14 @@ class App:
         fams = set(tkfont.families(self.root))
         self.ui_family = next((f for f in ("Yu Gothic UI", "Meiryo UI", "Segoe UI") if f in fams), "TkDefaultFont")
         self.cfg = load_config()
+        err = self.cfg.get("load_error")
+        if err and not err["backup"]:
+            # 控えを残せないまま進むと元の設定を上書きするため、何も保存せずに終了する
+            messagebox.showerror(APP_NAME, "設定ファイルを読み込めないため、終了します。\n"
+                                 "設定ファイルは変更していません。\n\n%s\n\n"
+                                 "ほかのアプリが開いていないか確認して、起動し直してください。" % CONFIG_PATH)
+            self.root.destroy()
+            sys.exit(1)
         if self.cfg.get("first_run"):
             # 初回起動の既定値: 1マスの大きさはデスクトップのアイコン間隔に合わせ、Windows起動時の自動起動をオンにする
             px = desktop_cell_px()
@@ -4635,8 +4688,16 @@ class App:
         autostart_refresh()
         self.start_tray()
         self._update_empty()
+        if err:
+            self.root.after(300, lambda: self.notify_load_error(err))
         if relocation_applies(declined=self.cfg.get("relocate") == "declined") and "--relocated" not in sys.argv and "--restart" not in sys.argv:
             self.root.after(900, self.offer_relocation)
+
+    def notify_load_error(self, err):
+        what = ("読み込めない箱が %d 個あったので、飛ばしました。" % err["skipped"] if err["skipped"]
+                else "設定ファイルが壊れていて、読み込めませんでした。")
+        messagebox.showwarning(APP_NAME, "%s\n\n元の設定は、次の名前で残しています。\n%s\n\n"
+                               "箱に入れたファイルは、次のフォルダに残っています。\n%s" % (what, err["backup"], BOXES_ROOT))
 
     def _cb_exc(self, et, ev, tb):
         _excepthook(et, ev, tb)
@@ -4757,7 +4818,11 @@ class App:
                     os.rmdir(BOXES_ROOT)
                 except OSError:
                     pass
-            for f in (CONFIG_PATH, LOG_PATH):
+            files = [CONFIG_PATH, CONFIG_PATH + ".tmp", LOG_PATH]
+            if os.path.isdir(DATA_DIR):
+                files += [os.path.join(DATA_DIR, n) for n in os.listdir(DATA_DIR)
+                          if n.startswith(BROKEN_PREFIX) and n.endswith(".json")]
+            for f in files:
                 try:
                     os.remove(f)
                 except FileNotFoundError:
