@@ -25,7 +25,7 @@ IS_WIN = sys.platform == "win32"
 APP_NAME = "AppBox"
 
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 
 if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
@@ -84,6 +84,10 @@ THEMES = {
 
 
 DEFAULT_THEME = "夜の海"
+
+
+# トレイの名前の位置(1文字目: t=上 / b=下、2文字目: l=左 / c=中央 / r=右)
+NAME_POS_KEYS = ("tl", "tc", "tr", "bl", "bc", "br")
 
 
 # ---------------------------------------------------------------- ログ

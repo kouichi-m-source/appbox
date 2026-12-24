@@ -6,7 +6,7 @@ import time
 import uuid
 import shutil
 
-from .common import CONFIG_PATH, DATA_DIR, DEFAULT_THEME, MAX_CELLS, STYLE_KEYS, _clamp, log_exc
+from .common import CONFIG_PATH, DATA_DIR, DEFAULT_THEME, MAX_CELLS, NAME_POS_KEYS, STYLE_KEYS, _clamp, log_exc
 from .skins.defs import (
     OPEN_KEYS, PL_KEYS, SKIN_KEYS, normalize_opts, opts_from_legacy, variant_names,
 )
@@ -26,7 +26,7 @@ def new_container(index=0):
         "fill": False,
         "topmost": False,
         "open_on": "click",
-        "show_name": False,
+        "show_name": False, "name_pos": "tl",
         "close_leave": False, "close_outside": False, "close_blank": True,
         "glass": False,
         "carton_flaps": 2, "pbag_visible": True, "opts": {},
@@ -72,6 +72,7 @@ def _container_from(i, c):
     d["topmost"] = bool(c.get("topmost", False))
     d["open_on"] = c.get("open_on") if c.get("open_on") in OPEN_KEYS else "click"
     d["show_name"] = bool(c.get("show_name", False))
+    d["name_pos"] = c.get("name_pos") if c.get("name_pos") in NAME_POS_KEYS else "tl"
     old = c.get("close_on")      # 旧: 1つだけ選ぶ形式からの引き継ぎ
     d["close_leave"] = bool(c.get("close_leave", old == "leave"))
     d["close_outside"] = bool(c.get("close_outside", old == "outside"))

@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import ttk, messagebox
 
-from .common import APP_NAME, IS_WIN, MAX_CELLS, STYLES, STYLE_KEYS, _clamp
+from .common import APP_NAME, IS_WIN, MAX_CELLS, NAME_POS_KEYS, STYLES, STYLE_KEYS, _clamp
 from .icons import display_name
 from .system import autostart_get, autostart_set, desktop_cell_px
 from .widgets import RoundButton
@@ -56,6 +56,40 @@ class AnchorPicker(tk.Canvas):
         self.var.set(best)
 
 
+class NamePosPicker(tk.Canvas):
+    """2段3列の点から、名前の位置(上下×左・中央・右)を1つ選ぶ部品。"""
+    W, H = 66, 40
+
+    def __init__(self, parent, var):
+        super().__init__(parent, width=self.W, height=self.H, bg="#ffffff", highlightthickness=1,
+                         highlightbackground="#8a8a8a", cursor="hand2")
+        self.var = var
+        self.bind("<Button-1>", self._click)
+        var.trace_add("write", lambda *_: self._draw())
+        self._draw()
+
+    def _pos(self, i):
+        m = 12
+        return m + (i % 3) * (self.W - 2 * m) / 2.0, m + (i // 3) * (self.H - 2 * m)
+
+    def _draw(self):
+        try:
+            self.delete("all")
+        except tk.TclError:
+            return
+        for i, key in enumerate(NAME_POS_KEYS):
+            x, y = self._pos(i)
+            if key == self.var.get():
+                self.create_oval(x - 7, y - 7, x + 7, y + 7, fill="#2f6fd0", outline="#1b4a96", width=2)
+            else:
+                self.create_oval(x - 3, y - 3, x + 3, y + 3, fill="#b9b9b9", outline="")
+
+    def _click(self, e):
+        best = min(range(len(NAME_POS_KEYS)),
+                   key=lambda i: (self._pos(i)[0] - e.x) ** 2 + (self._pos(i)[1] - e.y) ** 2)
+        self.var.set(NAME_POS_KEYS[best])
+
+
 # ---------------------------------------------------------------- 設定画面
 class SettingsDialog(tk.Toplevel):
     PRESETS = [("1×1", 1, 1), ("2×1 横長", 2, 1), ("3×1 横長", 3, 1),
@@ -79,6 +113,7 @@ class SettingsDialog(tk.Toplevel):
         self.v_top = tk.BooleanVar(value=bool(d.get("topmost")))
         self.v_open = tk.StringVar(value=d.get("open_on", "click"))
         self.v_showname = tk.BooleanVar(value=bool(d.get("show_name")))
+        self.v_namepos = tk.StringVar(value=d.get("name_pos", "tl"))
         self.v_cleave = tk.BooleanVar(value=bool(d.get("close_leave")))
         self.v_coutside = tk.BooleanVar(value=bool(d.get("close_outside")))
         self.v_cblank = tk.BooleanVar(value=bool(d.get("close_blank")))
@@ -97,7 +132,8 @@ class SettingsDialog(tk.Toplevel):
         top.grid(row=0, column=0, columnspan=2, sticky="we")
         ttk.Label(top, text="名前").pack(side="left")
         ttk.Entry(top, textvariable=self.v_name, width=22).pack(side="left", padx=(6, 12))
-        ttk.Checkbutton(top, text="箱の名前を上端に表示する", variable=self.v_showname).pack(side="left")
+        ttk.Checkbutton(top, text="箱の名前を表示する", variable=self.v_showname).pack(side="left")
+        NamePosPicker(top, self.v_namepos).pack(side="left", padx=(8, 0))
         left = ttk.Frame(self, padding=10)
         left.grid(row=1, column=0, sticky="n")
         right = ttk.Frame(self, padding=(0, 10, 10, 10))
@@ -220,7 +256,7 @@ class SettingsDialog(tk.Toplevel):
 
         self.v_skin.trace_add("write", self._on_skin)
         for v in (self.v_name, self.v_style, self.v_w, self.v_h, self.v_theme, self.v_top, self.v_cell, self.v_open,
-                  self.v_showname, self.v_plmode, self.v_pln, self.v_launch,
+                  self.v_showname, self.v_namepos, self.v_plmode, self.v_pln, self.v_launch,
                   self.v_cleave, self.v_coutside, self.v_cblank, self.v_auto, self.v_ac, self.v_ao):
             v.trace_add("write", self._changed)
         self.reload_list()
@@ -311,7 +347,7 @@ class SettingsDialog(tk.Toplevel):
                 "anchor_c", "anchor_o")
         sig = [repr(d.get(k)) for k in keys] + [cell]
         if d.get("show_name"):
-            sig.append(d.get("name"))        # 名前をトレイに表示するときだけ、名前も見た目に関わる
+            sig += [d.get("name"), d.get("name_pos")]    # 名前を表示するときだけ、名前と位置も見た目に関わる
         return tuple(sig)
 
     def _changed(self, *_):
@@ -359,6 +395,7 @@ class SettingsDialog(tk.Toplevel):
         d["topmost"] = bool(self.v_top.get())
         d["open_on"] = self.v_open.get() if self.v_open.get() in OPEN_KEYS else "click"
         d["show_name"] = bool(self.v_showname.get())
+        d["name_pos"] = self.v_namepos.get() if self.v_namepos.get() in NAME_POS_KEYS else "tl"
         d["pl_mode"] = self.v_plmode.get() if self.v_plmode.get() in PL_KEYS else "square"
         try:
             d["pl_n"] = max(1, min(20, int(self.v_pln.get())))
