@@ -3,7 +3,7 @@ import math
 
 from PIL import Image, ImageChops
 
-from ..common import LANCZOS, hex_rgb
+from ..common import LANCZOS, hex_rgb, log_exc_once
 from .paint import PK, PK_D, PK_L, _Cv, _l3, _skin_dict, _thr
 
 
@@ -21,7 +21,7 @@ def _pb_cols(v):
             if v and v.get(k_):
                 d[k_] = hex_rgb(v[k_])
         except Exception:
-            pass
+            log_exc_once("pbag color " + k_)
     return d
 
 

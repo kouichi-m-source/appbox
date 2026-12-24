@@ -401,7 +401,7 @@ class Box:
     def _on_drop(self, e):
         try:
             paths = list(self.win.tk.splitlist(e.data))
-            log_info("drop: %r" % (paths,))
+            log_info("drop: %d件" % len(paths))
             # ドロップ処理の中でダイアログを出さない(落とした側のアプリを待たせない)
             self.app.root.after(60, lambda: self.import_paths(paths))
         except Exception:
@@ -420,14 +420,17 @@ class Box:
             return paths
         mapping = desktop_shortcut_targets()
         out = []
+        replaced = 0
         for p in paths:
             cands = mapping.get(_norm(p)) if p in need else None
             if cands:
                 q = sorted(cands, key=str.lower)[0]
-                log_info("drop: %s -> ショートカット %s" % (p, q))
+                replaced += 1
                 out.append(q)
             else:
                 out.append(p)
+        if replaced:
+            log_info("drop: ショートカットに置き換え %d件" % replaced)
         return out
 
     def remove_index(self, i):

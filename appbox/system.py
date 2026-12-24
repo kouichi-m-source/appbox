@@ -311,6 +311,7 @@ def cleanup_old_exe(old, tries=30, wait=1.0):
     try:
         lnks = desktop_shortcut_targets().get(_norm(old), []) if IS_WIN else []
     except Exception:
+        log_exc("cleanup_old_exe shortcuts")
         lnks = []
     for _ in range(tries):
         try:
