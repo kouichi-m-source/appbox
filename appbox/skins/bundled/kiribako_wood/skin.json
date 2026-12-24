@@ -1,0 +1,10 @@
+{
+  "extends": "wood",
+  "options": {
+    "蓋": {
+      "箱書き": { "closed_front": "hakogaki_closed.png", "mode": "replace" },
+      "紐付き": { "closed_front": "himo_closed.png", "mode": "replace" },
+      "箱書き+紐付き": { "closed_front": "hakogaki_himo_closed.png", "mode": "replace" }
+    }
+  }
+}

@@ -37,7 +37,7 @@ def build_skin(skin, variant, W, H, ref, seed, fill, kind, opt=None):
         if len(_SKIN_CACHE) > 24:
             _SKIN_CACHE.clear()
         bld = _SKIN_BUILDERS.get(skin, _skin_simple)
-        if skin in ("chest", "carton", "pbag", "bag") or skin in USER_SKINS:
+        if skin in ("simple", "line", "chest", "carton", "pbag", "bag") or skin in USER_SKINS:
             sk = bld(W, H, ref, get_variant(skin, variant), seed, fill, kind, opt)
         else:
             sk = bld(W, H, ref, get_variant(skin, variant), seed, fill, kind)
@@ -148,6 +148,8 @@ def render_closed(paths, W, H, style, skin, variant, seed, fill=False, icon_fn=g
         tw, thh = bb[2] - bb[0], bb[3] - bb[1]
         bw_, bh_ = tw + 10, thh + 8
         x1, y1 = W - r - 1, H - b - 1
+        if sk.get("badge_bottom"):
+            x1, y1 = (W + bw_) // 2, H - sk["badge_bottom"]
         d.rounded_rectangle((x1 - bw_, y1 - bh_, x1, y1), radius=bh_ // 2, fill=sk["badge"][0] + (255,))
         d.text((x1 - bw_ + 5 - bb[0], y1 - bh_ + 4 - bb[1]), txt, font=f, fill=sk["badge"][1] + (255,))
     return _compose(layer, sk, False), _compose(layer, sk, True)
