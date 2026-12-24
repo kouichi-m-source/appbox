@@ -4,23 +4,23 @@ import math
 import random
 import time
 import tkinter as tk
-from tkinter import filedialog, messagebox, font as tkfont
+from tkinter import filedialog, messagebox
 
-from PIL import Image, ImageDraw, ImageTk
+from PIL import ImageTk
 
 from .common import (
-    APP_NAME, APP_VERSION, DND_FILES, HAS_DND, IS_WIN, KEY_HEX, LANCZOS, hex_rgb, log_exc, log_info,
+    APP_NAME, APP_VERSION, DND_FILES, HAS_DND, IS_WIN, KEY_HEX, log_exc, log_info,
 )
-from .icons import _ICON_CACHE, _user32, display_name, get_icon
+from .icons import _ICON_CACHE
 from .system import (
     BOXES_ROOT, _norm, box_dir, desktop_dir, desktop_shortcut_targets, is_under, launch,
     make_shortcut, move_into, must_not_move, reveal, system_double_click, virtual_screen,
 )
-from .widgets import _Ev, ask_exe_mode, btn_image, catcher_shape
-from .skins.defs import HOVER_DELAY, get_variant
-from .skins.basic import skin_insets
-from .skins.render import render_closed, render_panel_bg
-from .settings import SettingsDialog, anchor_offset
+from .widgets import ask_exe_mode, catcher_shape
+from .skins.defs import HOVER_DELAY
+from .skins.render import render_closed
+from .panel import Panel
+from .settings import SettingsDialog
 
 
 # ---------------------------------------------------------------- 容器
@@ -40,25 +40,18 @@ class Box:
         self.item = self.canvas.create_image(0, 0, anchor="nw")
         self.ph_n = self.ph_h = None
         self.panel = None
+        self._view = None           # 開いている間の Panel
         if self.sync_folder():
             self.app.save()
         self.panel_closed_at = 0.0
         self._menu_open = False
-        self._had_focus = False
         self._drag0 = None
         self._moved = False
         self.settings = None
-        self._tile_imgs = []
         self._hover_job = None
-        self._out_since = None
-        self._box_rect = (0, 0, 0, 0)
-        self._entered = False
-        self._opened_at = 0.0
-        self._dragging = False
         self._catcher = None
 
         c = self.canvas
-        self._pc = None
         c.bind("<ButtonPress-1>", self._press)
         c.bind("<Double-ButtonPress-1>", self._dpress)
         c.bind("<B1-Motion>", self._motion)
@@ -517,7 +510,7 @@ class Box:
             return
         self.settings = SettingsDialog(self)
 
-    # --- 開いた状態(全アプリが並ぶ。閉じた状態と同じ枠と背景)
+    # --- 開いた状態(トレイ)。描画とマウス操作は panel.py
     def open_panel(self, force=False):
         if self.panel:
             return
@@ -525,414 +518,21 @@ class Box:
             return
         if self.sync_folder():
             self.app.save()
-        skin, variant = self.d["skin"], self.d["theme"]
-        v = get_variant(skin, variant)
-        cell = self.app.cfg["cell"]
-        items = self.d["items"]
-        n = len(items)
-        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
-        l, t, r, b = skin_insets(skin, cell, extra=10)
-        header = 20 if self.d.get("show_name") else 0
-        ins_r = r
-        max_rows = max(1, (sh - 120 - (t + b + header)) // cell)
-        max_cols = max(1, (sw - 80 - l - r) // cell)
-        cols, rows = self._cells_for(n, max_cols, max_rows)
-        PW = cols * cell + l + r
-        PH = rows * cell + header + t + b
-        bg = render_panel_bg(skin, variant, PW, PH, cell, self.d["seed"], bool(self.d.get("fill")), self.d)
-
-        bw_, bh_ = self.size()
-        self._box_rect = (self.d["x"], self.d["y"], bw_, bh_)
-        p = tk.Toplevel(self.app.root)
-        p.overrideredirect(True)
-        p.configure(bg=KEY_HEX)
-        try:
-            p.attributes("-transparentcolor", KEY_HEX)
-        except tk.TclError:
-            pass
-        try:
-            p.attributes("-topmost", bool(self.d.get("topmost")))   # 「常に手前に表示」のときだけ最前面
-        except tk.TclError:
-            pass
-        cv = tk.Canvas(p, width=PW, height=PH, bg=KEY_HEX, highlightthickness=0, bd=0, cursor="hand2")
-        cv.pack()
-        imgs = []
-        ph_bg = ImageTk.PhotoImage(bg)
-        imgs.append(ph_bg)
-        cv.create_image(0, 0, anchor="nw", image=ph_bg)
-
-        accent = hex_rgb(v["accent"])
-        hs = cell - 6
-        hl_im = Image.new("RGBA", (hs, hs), (0, 0, 0, 0))
-        ImageDraw.Draw(hl_im).rounded_rectangle((0, 0, hs - 1, hs - 1), radius=10, fill=accent + (70,),
-                                                outline=accent + (170,))
-        ph_hl = ImageTk.PhotoImage(hl_im)
-        imgs.append(ph_hl)
-        hl = cv.create_image(0, 0, anchor="nw", image=ph_hl, state="hidden")
-
-        fam = self.app.ui_family
-        txt, shd = v["text"], v["tshadow"]
-
-        def put_text(x, y, text, anchor, font):
-            kw = dict(anchor=anchor, font=font)
-            for dx, dy in ((1, 1), (-1, 1), (1, -1), (-1, -1)):
-                cv.create_text(x + dx, y + dy, text=text, fill=shd, **kw)
-            cv.create_text(x, y, text=text, fill=txt, **kw)
-
-        lab_font = tkfont.Font(root=self.win, family=fam, size=9)
-
-        def fit(name):  # 1行に収める(はみ出しは…)
-            maxw = cell - 8
-            if lab_font.measure(name) <= maxw:
-                return name
-            while name and lab_font.measure(name + "…") > maxw:
-                name = name[:-1]
-            return name + "…"
-
-        # 隅のボタン(左上=設定、右上=閉じる)。枠の角の丸みに合わせて、できるだけ隅に寄せる
-        R = {"simple": max(10, int(cell * 0.2)), "line": max(10, int(cell * 0.2)), "wood": 3,
-             "tin": max(6, int(cell * 0.085)), "ice": 8,
-             "bag": int(min(min(PW, PH) * 0.40, cell * 0.55))}.get(skin, 10)
-        cpos = int(max(10, R - (R - 8) * 0.7071))
-        top0 = t + header
-        if header:
-            put_text(max(l + 4, cpos + 12), t + header // 2, self.d["name"], "w", (fam, 9, "bold"))
-        isz = int(cell * 0.5)
-        tile_ph = {}
-        for i in range(n):
-            x0 = l + (i % cols) * cell
-            y0 = top0 + (i // cols) * cell
-            im = get_icon(items[i]).resize((isz, isz), LANCZOS)
-            ph = ImageTk.PhotoImage(im)
-            imgs.append(ph)
-            tile_ph[i] = ph
-            iy = y0 + int(cell * 0.10)
-            cv.create_image(x0 + cell // 2, iy, anchor="n", image=ph)
-            put_text(x0 + cell // 2, iy + isz + 4, fit(display_name(items[i])), "n", (fam, 9))
-        if n == 0:
-            put_text(l + cell // 2, top0 + cell // 2, "ここへドロップ", "center", (fam, 9))
-        ccx, ccy = PW - cpos, cpos          # 閉じる
-        gcx, gcy = cpos, cpos               # 設定
-        for kind, bx_, by_ in (("x", ccx, ccy), ("gear", gcx, gcy)):
-            bi = ImageTk.PhotoImage(btn_image(kind, hex_rgb(txt), hex_rgb(shd)))
-            imgs.append(bi)
-            cv.create_image(bx_, by_, image=bi)
-        self._tile_imgs = imgs
-
-        st = {"hov": None, "p": None, "ghost": None, "gwin": None}
-
-        def outside_panel(e):
-            return not (p.winfo_rootx() <= e.x_root < p.winfo_rootx() + p.winfo_width()
-                        and p.winfo_rooty() <= e.y_root < p.winfo_rooty() + p.winfo_height())
-
-        def kill_gwin():
-            if st["gwin"] is not None:
-                try:
-                    st["gwin"].destroy()
-                except tk.TclError:
-                    pass
-                st["gwin"] = None
-
-        gap = max(6, int(cell * 0.10))     # 各マスの縁は「背景」として扱う(クリックで閉じる等のため)
-
-        def tile_at(e, full=False):
-            cx, cy = e.x - l, e.y - top0
-            if cx < 0 or cy < 0:
-                return None
-            c, rr = int(cx // cell), int(cy // cell)
-            if c >= cols or rr >= rows:
-                return None
-            if not full:
-                ox, oy = cx - c * cell, cy - rr * cell
-                if not (gap <= ox < cell - gap and gap <= oy < cell - gap):
-                    return None
-            i = rr * cols + c
-            return i if i < n else None
-
-        def in_close(e):
-            return abs(e.x - ccx) <= 8 and abs(e.y - ccy) <= 8
-
-        def in_gear(e):
-            return abs(e.x - gcx) <= 8 and abs(e.y - gcy) <= 8
-
-        def put_hl(i):
-            cv.coords(hl, l + (i % cols) * cell + 3, top0 + (i // cols) * cell + 3)
-            cv.itemconfigure(hl, state="normal")
-
-        def on_motion(e):
-            i = None if (in_close(e) or in_gear(e)) else tile_at(e)
-            if i == st["hov"]:
-                return
-            st["hov"] = i
-            if i is None:
-                cv.itemconfigure(hl, state="hidden")
-            else:
-                put_hl(i)
-
-        def on_leave(_e):
-            st["hov"] = None
-            cv.itemconfigure(hl, state="hidden")
-
-        def raise_panel():
-            try:
-                if self._pc is not None:
-                    self._pc.lift()
-                p.lift()
-            except tk.TclError:
-                pass
-
-        def on_press(e):
-            raise_panel()
-            if in_close(e):
-                st["p"] = {"k": "close"}
-                return
-            if in_gear(e):
-                st["p"] = {"k": "gear"}
-                return
-            i = tile_at(e)
-            if i is None:
-                gx, gy = e.x - l, e.y - top0
-                blank = 0 <= gx < cols * cell and 0 <= gy < rows * cell      # 縁でもアプリでもない内側
-                if header and l <= e.x < PW - ins_r and t <= e.y < top0:
-                    blank = True            # 「箱の名前を上端に表示する」ときの名前の帯も、左から右まで空白として扱う
-                st["p"] = {"k": "edge", "x": e.x_root, "y": e.y_root, "px": p.winfo_x(), "py": p.winfo_y(),
-                           "moved": False, "blank": blank}
-            else:
-                st["p"] = {"k": "tile", "i": i, "x": e.x, "y": e.y, "moved": False}
-
-        def on_dpress(e):
-            on_press(e)
-            q = st["p"]
-            if q and q["k"] == "tile" and self._launch_double():
-                st["p"] = None
-                self._launch(items[q["i"]])
-
-        def on_drag(e):
-            q = st["p"]
-            if not q:
-                return
-            if q["k"] == "edge":
-                dx, dy = e.x_root - q["x"], e.y_root - q["y"]
-                if not q["moved"] and abs(dx) + abs(dy) < 6:
-                    return
-                q["moved"] = True
-                self._dragging = True
-                nx, ny = self._clamp_xy(q["px"] + dx, q["py"] + dy, p.winfo_width(), p.winfo_height())
-                p.geometry("+%d+%d" % (nx, ny))
-                place_pc(nx, ny)
-            elif q["k"] == "tile":
-                if not q["moved"] and abs(e.x - q["x"]) + abs(e.y - q["y"]) < 6:
-                    return
-                if not q["moved"]:
-                    q["moved"] = True
-                    self._dragging = True
-                    st["ghost"] = cv.create_image(e.x, e.y, image=tile_ph[q["i"]])
-                if outside_panel(e):
-                    cv.itemconfigure(hl, state="hidden")
-                    cv.itemconfigure(st["ghost"], state="hidden")
-                    if st["gwin"] is None:
-                        g = tk.Toplevel(p)
-                        g.overrideredirect(True)
-                        try:
-                            g.attributes("-topmost", True)
-                        except tk.TclError:
-                            pass
-                        lb = tk.Label(g, image=tile_ph[q["i"]], bd=0)
-                        lb.image = tile_ph[q["i"]]
-                        lb.pack()
-                        st["gwin"] = g
-                    st["gwin"].geometry("+%d+%d" % (e.x_root - isz // 2, e.y_root - isz // 2))
-                    return
-                kill_gwin()
-                cv.itemconfigure(st["ghost"], state="normal")
-                cv.coords(st["ghost"], e.x, e.y)
-                j = tile_at(e, True)
-                if j is None:
-                    cv.itemconfigure(hl, state="hidden")
-                else:
-                    put_hl(j)
-
-        def on_release(e):
-            q, st["p"] = st["p"], None
-            self._dragging = False
-            if not q:
-                return
-            if q["k"] == "close":
-                if in_close(e):
-                    self.close_panel()
-            elif q["k"] == "gear":
-                if in_gear(e):
-                    self.open_settings()
-            elif q["k"] == "edge":
-                if not q["moved"] and q.get("blank") and self.d.get("close_blank"):
-                    self.close_panel()
-                    return
-                if q["moved"]:
-                    # トレイを動かしたら、合わせ点が重なる位置へ箱も動かす
-                    _cx, _cy = anchor_offset(self.d.get("anchor_c", 0), self._box_rect[2], self._box_rect[3])
-                    _ox, _oy = anchor_offset(self.d.get("anchor_o", 0), PW, PH)
-                    self.d["x"], self.d["y"] = p.winfo_x() + _ox - _cx, p.winfo_y() + _oy - _cy
-                    try:
-                        self.win.geometry("+%d+%d" % (self.d["x"], self.d["y"]))
-                    except tk.TclError:
-                        pass
-                    self._box_rect = (self.d["x"], self.d["y"], self._box_rect[2], self._box_rect[3])
-                    self.app.save()
-            elif q["k"] == "tile":
-                if q["moved"]:
-                    kill_gwin()
-                    if st["ghost"] is not None:
-                        cv.delete(st["ghost"])
-                        st["ghost"] = None
-                    cv.itemconfigure(hl, state="hidden")
-                    if outside_panel(e):
-                        # パネルの外で離した: 別の容器の上ならそこへ、それ以外はデスクトップへ(移動)
-                        target = self.app.box_at(e.x_root, e.y_root, exclude=self)
-                        if target is not None:
-                            self.app.transfer(self, q["i"], target)
-                        else:
-                            self.remove_index(q["i"])
-                        return
-                    j = tile_at(e, True)
-                    if j is not None and j != q["i"]:
-                        self.reorder(q["i"], j)
-                elif not self._launch_double() and tile_at(e) == q["i"]:
-                    self._launch(items[q["i"]])
-
-        def on_rclick(e):
-            i = None if (in_close(e) or in_gear(e)) else tile_at(e)
-            if i is not None:
-                self._tile_menu(e, i)
-            else:
-                self._menu(e)
-
-        cv.bind("<Motion>", on_motion)
-        cv.bind("<Leave>", on_leave)
-        cv.bind("<ButtonPress-1>", on_press)
-        cv.bind("<Double-ButtonPress-1>", on_dpress)
-        cv.bind("<B1-Motion>", on_drag)
-        cv.bind("<ButtonRelease-1>", on_release)
-        cv.bind("<Button-3>", on_rclick)
-        self._dnd_register(cv)
-
-        vx, vy, vw, vh = self._screen_box()
-        # 閉じた箱の合わせ点(anchor_c)が、開いたトレイの合わせ点(anchor_o)に重なる位置。画面外に出るときだけずらす
-        _bx, _by, _bw, _bh = self._box_rect
-        _cx, _cy = anchor_offset(self.d.get("anchor_c", 0), _bw, _bh)
-        _ox, _oy = anchor_offset(self.d.get("anchor_o", 0), PW, PH)
-        x = max(vx + 8, min(_bx + _cx - _ox, vx + vw - PW - 8))
-        y = max(vy + 8, min(_by + _cy - _oy, vy + vh - PH - 56))
-        p.geometry("+%d+%d" % (x, y))
-        p.bind("<Escape>", lambda _e: self.close_panel())
-        self.panel = p
-        # ラインで内側を塗らないときは、見えない受け皿を下に敷いて、内側もクリック・ドラッグ・ドロップに反応させる
-        ins = 0   # 縁の内側すべてを受け皿にする
-
-        def place_pc(px_, py_):
-            if self._pc is not None:
-                try:
-                    self._pc.geometry("%dx%d+%d+%d" % (max(1, PW - 2 * ins), max(1, PH - 2 * ins),
-                                                       px_ + ins, py_ + ins))
-                except tk.TclError:
-                    pass
-        if skin == "line" and not self.d.get("fill"):
-            pc = tk.Toplevel(self.app.root)
-            pc.overrideredirect(True)
-            pc.configure(bg=KEY_HEX, cursor="hand2")
-            try:
-                pc.attributes("-transparentcolor", KEY_HEX)
-                pc.attributes("-alpha", 0.01)
-                pc.attributes("-topmost", bool(self.d.get("topmost")))
-            except tk.TclError:
-                pass
-            for seq, fn in (("<ButtonPress-1>", on_press), ("<Double-ButtonPress-1>", on_dpress),
-                            ("<B1-Motion>", on_drag), ("<ButtonRelease-1>", on_release),
-                            ("<Button-3>", on_rclick), ("<Motion>", on_motion)):
-                pc.bind(seq, lambda e, fn=fn: fn(_Ev(e, ins, ins)))
-            pc.bind("<Leave>", on_leave)
-            catcher_shape(pc, PW, PH, R)
-            self._dnd_register(pc)
-            self._dnd_register(pc._cv)
-            self._pc = pc
-            place_pc(x, y)
-            p.lift()
-        self._out_since = None
-        self._entered = False
-        self._opened_at = time.time()
-        self._had_focus = False
-        try:
-            self.win.withdraw()        # 開いている間は閉じた状態の箱を隠す(はみ出し防止)
-            if self._catcher is not None:
-                self._catcher.withdraw()
-            p.focus_force()
-            cv.focus_set()
-        except tk.TclError:
-            pass
-        self.win.after(250, self._poll)
-
-    def _poll(self):
-        p = self.panel
-        if not p:
-            return
-        try:
-            outside = False
-            busy = self._menu_open or self._dragging
-            if self.d.get("close_outside") and not busy:
-                if IS_WIN:
-                    down = (_user32.GetAsyncKeyState(0x01) & 0x8000) or (_user32.GetAsyncKeyState(0x02) & 0x8000)
-                    if down:
-                        px, py = p.winfo_pointerxy()
-                        x0, y0 = p.winfo_rootx(), p.winfo_rooty()
-                        if not (x0 <= px < x0 + p.winfo_width() and y0 <= py < y0 + p.winfo_height()):
-                            outside = True
-                f = p.focus_displayof()
-                inside = f is not None and f.winfo_toplevel() is p
-                if inside:
-                    self._had_focus = True
-                elif self._had_focus and f is None:
-                    outside = True
-            if self.d.get("close_leave") and not busy:
-                px, py = p.winfo_pointerxy()
-                in_p = (p.winfo_rootx() <= px < p.winfo_rootx() + p.winfo_width()
-                        and p.winfo_rooty() <= py < p.winfo_rooty() + p.winfo_height())
-                bx, by, bw, bh = self._box_rect
-                in_b = bx <= px < bx + bw and by <= py < by + bh
-                if in_p:
-                    self._entered = True
-                grace = (not self._entered) and in_b and time.time() - self._opened_at < 1.5
-                if in_p or grace:
-                    self._out_since = None
-                else:
-                    if self._out_since is None:
-                        self._out_since = time.time()
-                    elif time.time() - self._out_since > 0.35:
-                        outside = True
-            if outside:
-                self.close_panel()
-                return
-            self.win.after(40, self._poll)
-        except tk.TclError:
-            self.panel = None
+        self._view = Panel(self)
+        self.panel = self._view.win
+        self._view.show()
 
     def close_panel(self, reshow=True):
-        if self._pc is not None:
-            try:
-                self._pc.destroy()
-            except tk.TclError:
-                pass
-            self._pc = None
+        view, self._view = self._view, None
+        if view is not None:
+            view.close_catcher()
         if self.panel:
-            try:
-                self.panel.destroy()
-            except tk.TclError:
-                pass
+            view.close()
             self.panel = None
             self.panel_closed_at = time.time()
-            self._tile_imgs = []
-            self._dragging = False
             if reshow:
                 try:
-                    bw, bh = self._box_rect[2], self._box_rect[3]
+                    bw, bh = view.box_rect[2], view.box_rect[3]
                     x, y = self._clamp_xy(self.d["x"], self.d["y"], bw, bh)   # 画面外に出ないように
                     if (x, y) != (self.d["x"], self.d["y"]):
                         self.d["x"], self.d["y"] = x, y
