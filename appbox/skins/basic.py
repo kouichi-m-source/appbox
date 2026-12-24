@@ -3,7 +3,7 @@ import random
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
-from ..common import hex_rgb, shade
+from ..common import LANCZOS, hex_rgb, shade
 from .defs import USER_SKINS
 from .paint import _bag_dims, _grad_v, _plate, _round_mask, _solid, _tex
 from .carton import _carton_p
@@ -49,19 +49,48 @@ def skin_insets(skin, ref, extra=0):
     return q, q, q, m + wall + gb + 3 + extra
 
 
-def _skin_simple(W, H, ref, v, seed, fill, kind):
+def _shape_mask(W, H, ref, shape):
+    """形(丸み・丸・四角)のマスク。丸は箱いっぱいの楕円。"""
+    if shape == "四角":
+        return Image.new("L", (W, H), 255)
+    if shape == "丸":
+        ss = 4
+        m = Image.new("L", (W * ss, H * ss), 0)
+        ImageDraw.Draw(m).ellipse((0, 0, W * ss - 1, H * ss - 1), fill=255)
+        return m.resize((W, H), LANCZOS).point(lambda x: 255 if x >= 128 else 0)
+    return _round_mask(W, H, max(10, int(ref * 0.2)))
+
+
+def _shaped(sk, W, H, ref, kind, opt):
+    """閉じた状態の形を反映する。丸は、縁より外にはみ出すアイコンを表示しない。開いた状態は変えない。"""
+    shape = ((opt or {}).get("opts") or {}).get("形")
+    if kind != "closed" or shape not in ("丸", "四角"):
+        return sk
+    sk["mask"] = _shape_mask(W, H, ref, shape)
+    if shape == "丸":
+        p = max(4, int(ref * 0.05))
+        clip = Image.new("L", (W, H), 0)
+        clip.paste(_shape_mask(W - 2 * p, H - 2 * p, ref, shape), (p, p))
+        sk["clip"] = clip
+        sk["badge_bottom"] = p + 1      # 隠れた件数「+N」は、角ではなく下の中央に出す
+    return sk
+
+
+def _skin_simple(W, H, ref, v, seed, fill, kind, opt=None):
     plate = hex_rgb(v["plate"])
-    return dict(mask=_round_mask(W, H, max(10, int(ref * 0.2))), back=_plate(W, H, plate),
-                fx=None, front=None, clip=None, ring=hex_rgb(v["edge"]), ring_k=3,
-                accent=hex_rgb(v["accent"]), badge=(hex_rgb(v["accent"]), plate))
+    return _shaped(dict(mask=_shape_mask(W, H, ref, "丸み"), back=_plate(W, H, plate),
+                        fx=None, front=None, clip=None, ring=hex_rgb(v["edge"]), ring_k=3,
+                        accent=hex_rgb(v["accent"]), badge=(hex_rgb(v["accent"]), plate)),
+                   W, H, ref, kind, opt)
 
 
-def _skin_line(W, H, ref, v, seed, fill, kind):
+def _skin_line(W, H, ref, v, seed, fill, kind, opt=None):
     plate = hex_rgb(v["plate"])
     back = _plate(W, H, plate) if fill else Image.new("RGBA", (W, H), (0, 0, 0, 0))
     acc = hex_rgb(v["accent"])
-    return dict(mask=_round_mask(W, H, max(10, int(ref * 0.2))), back=back, fx=None, front=None,
-                clip=None, ring=acc, ring_k=5, accent=acc, badge=(acc, plate))
+    return _shaped(dict(mask=_shape_mask(W, H, ref, "丸み"), back=back, fx=None, front=None,
+                        clip=None, ring=acc, ring_k=5, accent=acc, badge=(acc, plate)),
+                   W, H, ref, kind, opt)
 
 
 def _skin_wood(W, H, ref, v, seed, fill, kind):

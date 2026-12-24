@@ -141,7 +141,7 @@ class Box:
             ins = 0   # 縁の内側すべてを受け皿にする(角の丸みの外側だけ少し余る)
             cw.geometry("%dx%d+%d+%d" % (max(1, W - 2 * ins), max(1, H - 2 * ins),
                                          self.win.winfo_x() + ins, self.win.winfo_y() + ins))
-            catcher_shape(cw, W, H, max(10, int(min(W, H) * 0.2)))
+            catcher_shape(cw, W, H, max(10, int(min(W, H) * 0.2)), self.d.get("opts", {}).get("形"))
             cw.attributes("-topmost", bool(self.d.get("topmost")))
         except tk.TclError:
             pass

@@ -13,6 +13,9 @@ from .paint import _skin_dict, _thr, _union_mask
 
 
 # ---- 利用者が追加する画像スキン(skinsフォルダの中の画像だけを読む。コードは実行しない) ----
+BUNDLED_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "bundled")
+
+
 SKINS_DIR = os.path.join(DATA_DIR, "skins")
 
 
@@ -202,6 +205,14 @@ def load_user_skins():
     except OSError:
         names = []
     pending = []
+    # 本体に同梱した追加(利用者のフォルダに同じ名前の選択肢があれば、利用者の画像が優先される)
+    for nm in sorted(os.listdir(BUNDLED_DIR)) if os.path.isdir(BUNDLED_DIR) else []:
+        folder = os.path.join(BUNDLED_DIR, nm)
+        try:
+            with open(os.path.join(folder, "skin.json"), "r", encoding="utf-8") as f:
+                pending.append((nm, folder, json.load(f)))
+        except Exception:
+            log_exc("load bundled " + nm)
     for nm in names:
         folder = os.path.join(SKINS_DIR, nm)
         try:

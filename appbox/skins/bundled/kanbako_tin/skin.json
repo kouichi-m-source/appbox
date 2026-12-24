@@ -1,0 +1,13 @@
+{
+  "extends": "tin",
+  "options": {
+    "蓋": {
+      "無地・銀":   { "closed_front": "plain_silver.png", "mode": "replace" },
+      "無地・金":   { "closed_front": "plain_gold.png", "mode": "replace" },
+      "無地・青缶": { "closed_front": "plain_blue.png", "mode": "replace" },
+      "無地・赤缶": { "closed_front": "plain_red.png", "mode": "replace" },
+      "柄・クリスマス": { "closed_front": "pattern_christmas.png", "mode": "replace" },
+      "柄・ティータイム": { "closed_front": "pattern_teatime.png", "mode": "replace" }
+    }
+  }
+}

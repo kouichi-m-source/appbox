@@ -121,16 +121,22 @@ def btn_image(kind, fg, bg, size=14):
     return im.resize((size, size), LANCZOS)
 
 
-def catcher_shape(cw, w, h, R):
-    """透明な受け皿の形を、角の丸い長方形にする(角の外側は色抜きでクリックが素通りする)。"""
+def catcher_shape(cw, w, h, R, shape="丸み"):
+    """透明な受け皿の形を、箱の形に合わせる(形の外側は色抜きでクリックが素通りする)。"""
     cv = getattr(cw, "_cv", None)
     if cv is None:
         cv = tk.Canvas(cw, bg=KEY_HEX, highlightthickness=0, bd=0, cursor="hand2")
         cv.pack(fill="both", expand=True)
         cw._cv = cv
     cv.delete("all")
-    pts = _rr_path(0, 0, max(2, w - 1), max(2, h - 1), R, 3)
-    cv.create_polygon(pts, fill="#808080", outline="#808080")
+    x1, y1 = max(2, w - 1), max(2, h - 1)
+    if shape == "丸":
+        cv.create_oval(0, 0, x1, y1, fill="#808080", outline="#808080")
+    elif shape == "四角":
+        cv.create_rectangle(0, 0, x1, y1, fill="#808080", outline="#808080")
+    else:
+        pts = _rr_path(0, 0, x1, y1, R, 3)
+        cv.create_polygon(pts, fill="#808080", outline="#808080")
     return cv
 
 
