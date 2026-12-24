@@ -61,7 +61,7 @@ Windows向けです。
 pip install -r requirements.txt
 ```
 
-`app_box_launcher.pyw` をダブルクリックで起動します。必須は Pillow で、ドラッグ&ドロップ(tkinterdnd2)とタスクトレイ(pystray)も入れておくと、すべての機能が使えます。
+`app_box_launcher.pyw` をダブルクリックで起動します。本体は `appbox/` フォルダにあるので、`.pyw` だけでなくフォルダごと置いてください。必須は Pillow で、ドラッグ&ドロップ(tkinterdnd2)とタスクトレイ(pystray)も入れておくと、すべての機能が使えます。
 
 ## 開発者向け
 
