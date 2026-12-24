@@ -5,13 +5,39 @@ from tkinter import font as tkfont
 
 from PIL import Image, ImageDraw, ImageTk
 
-from .common import IS_WIN, KEY_HEX, LANCZOS, hex_rgb
+from .common import IS_WIN, KEY_HEX, LANCZOS, NAME_POS_KEYS, hex_rgb
 from .icons import _user32, display_name, get_icon
 from .widgets import _Ev, btn_image, catcher_shape
 from .skins.defs import get_variant
 from .skins.basic import skin_insets
 from .skins.render import render_panel_bg
 from .settings import anchor_offset
+
+
+def fit_text(text, maxw, measure):
+    """1行に収める(はみ出しは…)。measure は文字列の幅を返す関数。"""
+    if measure(text) <= maxw:
+        return text
+    while text and measure(text + "…") > maxw:
+        text = text[:-1]
+    return text + "…"
+
+
+def name_layout(pos, width, height, l, t, r, b, header, cpos):
+    """トレイの名前を置く位置。(x, y, anchor, 使える幅) を返す。
+    上の帯では隅のボタン(中心が cpos)を避け、下の帯では左右の余白の内側を使う。"""
+    pos = pos if pos in NAME_POS_KEYS else "tl"
+    top = pos[0] == "t"
+    left, right = l + 4, width - r - 4
+    if top:
+        left, right = max(left, cpos + 12), min(right, width - cpos - 12)
+    y = t + header // 2 if top else height - b - header // 2
+    if pos[1] == "l":
+        return left, y, "w", max(0, right - left)
+    if pos[1] == "r":
+        return right, y, "e", max(0, right - left)
+    cx = width // 2
+    return cx, y, "center", max(0, 2 * min(cx - left, right - cx))
 
 
 class Panel:
@@ -50,10 +76,15 @@ class Panel:
         max_rows = max(1, (sh - 120 - (t + b + header)) // cell)
         max_cols = max(1, (sw - 80 - l - r) // cell)
         self.cols, self.rows = box._cells_for(n, max_cols, max_rows)
-        self.l, self.t, self.r, self.header = l, t, r, header
+        self.l, self.t, self.r, self.b, self.header = l, t, r, b, header
+        pos = d.get("name_pos")
+        self.name_pos = pos if pos in NAME_POS_KEYS else "tl"
+        at_bottom = self.name_pos[0] == "b"
         self.width = self.cols * cell + l + r
         self.height = self.rows * cell + header + t + b
-        self.top0 = t + header
+        self.top0 = t if at_bottom else t + header
+        # 名前の帯の上端(上ならアプリの上、下ならアプリの下)
+        self.band_top = self.top0 + self.rows * cell if at_bottom else t
         self.gap = max(6, int(cell * 0.10))     # 各マスの縁は「背景」として扱う(クリックで閉じる等のため)
         self.icon_size = int(cell * 0.5)
 
@@ -99,8 +130,7 @@ class Panel:
         self.cv.create_image(0, 0, anchor="nw", image=self._photo(bg))
         self._draw_highlight()
         if self.header:
-            self._put_text(max(self.l + 4, self.cpos + 12), self.t + self.header // 2, d["name"], "w",
-                           (box.app.ui_family, 9, "bold"))
+            self._draw_name()
         self._draw_tiles()
         self._draw_buttons()
 
@@ -119,24 +149,23 @@ class Panel:
             self.cv.create_text(x + dx, y + dy, text=text, fill=self.variant["tshadow"], **kw)
         self.cv.create_text(x, y, text=text, fill=self.variant["text"], **kw)
 
+    def _draw_name(self):
+        font = (self.box.app.ui_family, 9, "bold")
+        measure = tkfont.Font(root=self.box.win, family=font[0], size=9, weight="bold").measure
+        x, y, anchor, maxw = name_layout(self.name_pos, self.width, self.height, self.l, self.t, self.r,
+                                         self.b, self.header, self.cpos)
+        self._put_text(x, y, fit_text(self.box.d["name"], maxw, measure), anchor, font)
+
     def _draw_tiles(self):
         cell, isz, family = self.cell, self.icon_size, self.box.app.ui_family
         lab_font = tkfont.Font(root=self.box.win, family=family, size=9)
-
-        def fit(name):  # 1行に収める(はみ出しは…)
-            maxw = cell - 8
-            if lab_font.measure(name) <= maxw:
-                return name
-            while name and lab_font.measure(name + "…") > maxw:
-                name = name[:-1]
-            return name + "…"
 
         for i, path in enumerate(self.items):
             x0, y0 = self._cell_origin(i)
             ph = self.tile_ph[i] = self._photo(get_icon(path).resize((isz, isz), LANCZOS))
             iy = y0 + int(cell * 0.10)
             self.cv.create_image(x0 + cell // 2, iy, anchor="n", image=ph)
-            self._put_text(x0 + cell // 2, iy + isz + 4, fit(display_name(path)), "n", (family, 9))
+            self._put_text(x0 + cell // 2, iy + isz + 4, fit_text(display_name(path), cell - 8, lab_font.measure), "n", (family, 9))
         if not self.items:
             self._put_text(self.l + cell // 2, self.top0 + cell // 2, "ここへドロップ", "center", (family, 9))
 
@@ -170,8 +199,9 @@ class Panel:
         gx, gy = e.x - self.l, e.y - self.top0
         if 0 <= gx < self.cols * self.cell and 0 <= gy < self.rows * self.cell:   # 縁でもアプリでもない内側
             return True
-        # 「箱の名前を上端に表示する」ときの名前の帯も、左から右まで空白として扱う
-        return bool(self.header and self.l <= e.x < self.width - self.r and self.t <= e.y < self.top0)
+        # 名前を表示するときの帯も(上下どちらでも)、左から右まで空白として扱う
+        return bool(self.header and self.l <= e.x < self.width - self.r
+                    and self.band_top <= e.y < self.band_top + self.header)
 
     @staticmethod
     def _near(e, at):
