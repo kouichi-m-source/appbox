@@ -37,6 +37,9 @@ jobs:
           python tests/render_hashes.py ../base before.json
           python tests/render_hashes.py . after.json
           python tests/render_hashes.py --compare before.json after.json
+          python tests/panel_snapshot.py ../base panel_before.json
+          python tests/panel_snapshot.py . panel_after.json
+          python tests/panel_snapshot.py --compare panel_before.json panel_after.json
       - name: Build exe
         run: >
           pyinstaller --noconfirm --onefile --noconsole --name AppBox --icon icon.ico
