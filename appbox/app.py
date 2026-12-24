@@ -341,6 +341,9 @@ class App:
                     exe = exe[:-10] + "pythonw.exe"
                 cmd = [exe, entry_path(), "--restart"]
             kw = {"creationflags": 0x08000000 | 0x00000008} if IS_WIN else {}
+            if getattr(sys, "frozen", False):
+                # 指定しないと、新しいexeが、終了時に消えるこちらの展開先(_MEI…)を使い回して落ちる
+                kw["env"] = dict(os.environ, PYINSTALLER_RESET_ENVIRONMENT="1")
             subprocess.Popen(cmd, close_fds=True, cwd=DATA_DIR if os.path.isdir(DATA_DIR) else None, **kw)
         except Exception as e:
             log_exc("restart")
