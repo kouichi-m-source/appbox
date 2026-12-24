@@ -1,7 +1,7 @@
 # 個人データ・設定(パスやユーザー名が入る)
 config.json
 error.log
-.appbox/
+.appcabinet/
 *.log
 
 # 秘密情報

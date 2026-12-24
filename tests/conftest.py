@@ -6,7 +6,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(__file__))
 # 読み込む前に保存先を差し替えて、実際の設定に触れないようにする
-os.environ["APPBOX_DATA"] = tempfile.mkdtemp(prefix="appbox-test-")
+os.environ["APPCABINET_DATA"] = tempfile.mkdtemp(prefix="appcabinet-test-")
 
 from load_app import load_app  # noqa: E402
 

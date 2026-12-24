@@ -11,9 +11,9 @@ from .skins.user import SKINS_DIR, TEXTURES_DIR
 
 # ---------------------------------------------------------------- ヘルプ(設定画面から開く)
 # AIにスキンを作らせるための指示書(docs/skin_rules.md と同じ内容。設定画面のヘルプから保存できる)
-AI_SKIN_MD = r'''# AppBox スキン作成の指示書(AI向け)
+AI_SKIN_MD = r'''# AppCabinet スキン作成の指示書(AI向け)
 
-このファイルは、AppBox(Windows用の「箱」ランチャー)に追加するスキンのフォルダセットを、AIに作らせるための指示書です。**テーマ(例:「夜の駄菓子屋」「和紙の文箱」)と一緒に、このファイルをそのままAIに渡してください。**
+このファイルは、AppCabinet(Windows用の「箱」ランチャー)に追加するスキンのフォルダセットを、AIに作らせるための指示書です。**テーマ(例:「夜の駄菓子屋」「和紙の文箱」)と一緒に、このファイルをそのままAIに渡してください。**
 
 ---
 
@@ -37,7 +37,7 @@ AI_SKIN_MD = r'''# AppBox スキン作成の指示書(AI向け)
 
 ---
 
-## 1. AppBoxとは
+## 1. AppCabinetとは
 
 デスクトップに置く「箱」の中に、アプリやファイルのアイコンをしまっておくソフトです。箱には、**閉じた状態**と**開いた状態**があります。
 
@@ -275,12 +275,12 @@ check(sys.argv[1])
 
 ---
 
-## 10. 守ること(AppBoxの安全のための決まり)
+## 10. 守ること(AppCabinetの安全のための決まり)
 
-- AppBoxが読み込むのは、上の表の名前のPNGと、`skin.json` `texture.json` だけです。コードは実行されません。
+- AppCabinetが読み込むのは、上の表の名前のPNGと、`skin.json` `texture.json` だけです。コードは実行されません。
 - フォルダの外のファイルや、`..` を含む名前は読みません。
 - 読み込みに失敗したものや、サイズの違いの警告は、`error.log` に記録されます。
-- 追加したあとは、AppBoxを起動し直すと反映されます。
+- 追加したあとは、AppCabinetを起動し直すと反映されます。
 '''
 
 
@@ -304,20 +304,20 @@ def _help_files():
             "  ・スタートメニューのショートカット(exe版で置き場所へ移したとき)\n"
             "    %s\n\n"
             "■ 保存場所を変えたいとき\n"
-            "  環境変数 APPBOX_DATA にフォルダを指定して起動します。") % (
-        exe, install_dir(), DATA_DIR, AUTOSTART_KEY, APP_NAME, os.path.join(start_menu_dir(), "AppBox.lnk"))
+            "  環境変数 APPCABINET_DATA にフォルダを指定して起動します。") % (
+        exe, install_dir(), DATA_DIR, AUTOSTART_KEY, APP_NAME, os.path.join(start_menu_dir(), "AppCabinet.lnk"))
 
 
 def _help_uninstall():
     return ("【アンインストールのしかた】\n\n"
-            "AppBoxにはインストーラーがありません。次の順で片付けます。\n\n"
+            "AppCabinetにはインストーラーがありません。次の順で片付けます。\n\n"
             "1. 箱を右クリックしたメニュー、またはトレイのメニューの「アプリを片付ける…」を押す。\n"
             "   内容が表示され、確認してから次を行います。\n"
             "     ・すべての箱の中身をデスクトップへ戻す(1つでも戻せなければ中止)\n"
             "     ・箱を削除する\n"
             "     ・Windowsの自動起動の登録を解除する\n"
             "     ・config.json(控えの config.broken-*.json も含む)と error.log を削除する\n"
-            "     ・AppBoxを終了する\n\n"
+            "     ・AppCabinetを終了する\n\n"
             "2. 本体の削除\n"
             "   ・専用の置き場所へ移した exe 版: 終了後に本体と、スタートメニューのショートカットも自動で削除されます。\n"
             "   ・それ以外(exeを好きな場所に置いている・.pywで動かしている): 終了後に、そのファイルを自分で削除してください。\n\n"
@@ -325,7 +325,7 @@ def _help_uninstall():
             "   ・自作スキンの画像(%s)は消しません。不要なら、フォルダごと自分で削除してください。\n"
             "   ・デスクトップへ戻したファイルは、そのまま残ります。\n\n"
             "注意\n"
-            "  ・本体のファイルを先に消しても、動いているAppBoxは止まりません(トレイの「終了」で止めます)。\n"
+            "  ・本体のファイルを先に消しても、動いているAppCabinetは止まりません(トレイの「終了」で止めます)。\n"
             "  ・自動起動をオンにしたまま本体を消しても、起動時のコマンドは「ファイルがあれば起動」の形なので、エラーにはなりません。\n"
             "    登録そのものは、先に「アプリを片付ける…」を実行すると消えます。") % SKINS_DIR
 
@@ -335,7 +335,7 @@ def _help_skin():
             "■ 作ったスキンのフォルダを置く場所\n"
             "  新しいスキン・色味・オプション … %s\n"
             "  質感 … %s\n"
-            "  この中に、スキンごとのフォルダ(例: night_dagashi\\)をそのまま入れます。置いたあとは、AppBoxを起動し直します。\n"
+            "  この中に、スキンごとのフォルダ(例: night_dagashi\\)をそのまま入れます。置いたあとは、AppCabinetを起動し直します。\n"
             "  ※ 場所は、いま使っているパソコンのユーザーに合わせて自動で決まります。\n"
             "  ※ 下の「フォルダを開く」ボタンで、スキンの置き場を開けます。\n\n"
             "■ AIにスキンを作らせるとき\n"
@@ -395,7 +395,7 @@ def show_help(parent, start=0, restart=None):
         launch(fld, parent=win)
     def save_md():
         path = filedialog.asksaveasfilename(
-            parent=win, title="AI用の指示書(MD)を保存", defaultextension=".md", initialfile="AppBox_skin_rules_for_AI.md",
+            parent=win, title="AI用の指示書(MD)を保存", defaultextension=".md", initialfile="AppCabinet_skin_rules_for_AI.md",
             filetypes=[("Markdown", "*.md"), ("すべて", "*.*")])
         if not path:
             return
@@ -409,7 +409,7 @@ def show_help(parent, start=0, restart=None):
     def do_restart():
         if restart is None:
             return
-        if messagebox.askyesno("アプリ再起動", "AppBoxを再起動します。追加したスキンが反映されます。\nよろしいですか?", parent=win):
+        if messagebox.askyesno("アプリ再起動", "AppCabinetを再起動します。追加したスキンが反映されます。\nよろしいですか?", parent=win):
             restart()
     btn_rs = ttk.Button(bf, text="アプリ再起動", command=do_restart)
     btn = ttk.Button(bf, text="フォルダを開く", command=opn)

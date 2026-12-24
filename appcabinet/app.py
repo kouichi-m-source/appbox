@@ -6,6 +6,7 @@ import shutil
 import tkinter as tk
 from tkinter import ttk, messagebox, font as tkfont
 
+from . import migrate
 from .common import (
     APP_NAME, APP_VERSION, CONFIG_PATH, DATA_DIR, DND_ERROR, HAS_DND, IS_WIN, LOG_PATH, TkinterDnD, _clamp,
     _excepthook, entry_path, log_exc, log_info,
@@ -13,7 +14,7 @@ from .common import (
 from .system import (
     BOXES_ROOT, _norm, autostart_refresh, autostart_set, desktop_cell_px, install_dir,
     install_exe_path, is_installed_here, make_shortcut, move_into, relocation_applies,
-    start_menu_dir,
+    remove_old_install, start_menu_dir, takeover_autostart,
 )
 from .widgets import app_icon_image
 from .config import BROKEN_PREFIX, load_config, new_container, save_config
@@ -57,7 +58,12 @@ class App:
             self.boxes.append(Box(self, d))
         if not self.boxes and self.cfg.get("first_run"):
             self.new_box()          # 初回起動だけ1つ用意する。以後は0個のままにする
+        for note in migrate.notes:
+            log_info(note)
+        takeover_autostart()
         autostart_refresh()
+        if getattr(sys, "frozen", False) and is_installed_here():
+            remove_old_install()
         self.start_tray()
         self._update_empty()
         if err:
@@ -83,13 +89,13 @@ class App:
         """exeを専用の置き場所へ移すかを確認し、移すなら、コピーして起動し直す。"""
         dst = install_exe_path()
         ok = messagebox.askyesno(APP_NAME, (
-            "AppBoxを専用の置き場所へ移しますか?\n\n"
+            "AppCabinetを専用の置き場所へ移しますか?\n\n"
             "移し先: %s\n\n"
             "・exeをコピーして、そこから起動し直します\n"
             "・いまのexe(%s)と、それを指すデスクトップのショートカットは、移したあとで削除します\n"
             "    (同じフォルダにあるほかのファイルは消しません)\n"
             "・自動起動をオンにしている場合は、移し先へ向け直します\n"
-            "・スタートメニューにAppBoxを追加します\n\n"
+            "・スタートメニューにAppCabinetを追加します\n\n"
             "「いいえ」を選ぶと、今後は聞きません。") % (dst, sys.executable))
         if not ok:
             self.cfg["relocate"] = "declined"
@@ -103,7 +109,7 @@ class App:
             messagebox.showwarning(APP_NAME, "移せませんでした。このまま使います。\n%s" % e)
             return
         try:
-            old_lnk = os.path.join(start_menu_dir(), "AppBox.lnk")
+            old_lnk = os.path.join(start_menu_dir(), "AppCabinet.lnk")
             if os.path.exists(old_lnk):
                 os.remove(old_lnk)
             make_shortcut(dst, start_menu_dir())
@@ -127,21 +133,21 @@ class App:
         win.title("アプリを片付ける")
         win.resizable(False, False)
         win.attributes("-topmost", True)
-        text = ("AppBoxを使い終えるための片付けです。次のことを、上から順に行います。\n\n"
+        text = ("AppCabinetを使い終えるための片付けです。次のことを、上から順に行います。\n\n"
                 "1. すべての容器の中身(いま %d 個)を、デスクトップへ戻す\n"
                 "    同じ名前があれば「(2)」のような番号を付けます。1つでも戻せなければ、ここで中止します。\n"
                 "2. 容器(%d 個)をすべて削除する\n"
                 "3. Windowsの自動起動の登録を解除する\n"
                 "4. 設定ファイルとログを削除する\n"
                 "    保存先: %s\n"
-                "5. AppBoxを終了する\n"
+                "5. AppCabinetを終了する\n"
                 "    (自作スキンの画像フォルダがあれば、消さずに残します)\n\n"
                 "%s\n"
                 "この操作は元に戻せません(箱の見た目などの設定が消えます)。") % (
             n_items, len(self.boxes), DATA_DIR,
-            ("終了後に、このAppBox本体(%s)と、スタートメニューのショートカットも削除します。" % install_dir())
+            ("終了後に、このAppCabinet本体(%s)と、スタートメニューのショートカットも削除します。" % install_dir())
             if (IS_WIN and getattr(sys, "frozen", False) and is_installed_here())
-            else "AppBox本体のファイル(.exe や .pyw)は消しません。終了後に、ご自身で削除してください。")
+            else "AppCabinet本体のファイル(.exe や .pyw)は消しません。終了後に、ご自身で削除してください。")
         ttk.Label(win, text=text, justify="left", padding=(18, 14, 18, 8)).pack()
         bf = ttk.Frame(win, padding=(18, 0, 18, 14))
         bf.pack(anchor="e")
@@ -208,7 +214,7 @@ class App:
         gone_self = False
         if IS_WIN and getattr(sys, "frozen", False) and is_installed_here():
             try:
-                lnk = os.path.join(start_menu_dir(), "AppBox.lnk")
+                lnk = os.path.join(start_menu_dir(), "AppCabinet.lnk")
                 if os.path.exists(lnk):
                     os.remove(lnk)
                 subprocess.Popen(["cmd", "/c", "ping -n 4 127.0.0.1 >nul & del /f /q \"%s\" & rmdir \"%s\"" % (
@@ -216,8 +222,8 @@ class App:
                 gone_self = True
             except Exception:
                 log_exc("tidy self")
-        msg = "片付けが終わりました。AppBoxを終了します。" + (
-            "\nAppBox本体も、終了後に削除されます。" if gone_self else "\nAppBox本体のファイルは、ご自身で削除してください。")
+        msg = "片付けが終わりました。AppCabinetを終了します。" + (
+            "\nAppCabinet本体も、終了後に削除されます。" if gone_self else "\nAppCabinet本体のファイルは、ご自身で削除してください。")
         if left:
             msg += "\n\n中身が残っていたため消さなかった場所:\n" + "\n".join(left[:5])
         messagebox.showinfo(APP_NAME, msg)
@@ -334,7 +340,7 @@ class App:
             b.refresh()
 
     def restart(self):
-        """AppBoxを起動し直す(追加したスキンの読み込みなど)。新しいプロセスは、このプロセスの終了を待ってから動く。"""
+        """AppCabinetを起動し直す(追加したスキンの読み込みなど)。新しいプロセスは、このプロセスの終了を待ってから動く。"""
         try:
             if getattr(sys, "frozen", False):
                 cmd = [sys.executable, "--restart"]

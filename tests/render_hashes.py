@@ -10,7 +10,8 @@ import tempfile
 
 
 def render(root):
-    os.environ["APPBOX_DATA"] = tempfile.mkdtemp(prefix="appbox-render-")
+    os.environ["APPCABINET_DATA"] = tempfile.mkdtemp(prefix="appcabinet-render-")
+    os.environ["APPBOX_DATA"] = os.environ["APPCABINET_DATA"]    # 比較相手が改名前の場合
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from load_app import load_app
     app = load_app(os.path.abspath(root))
