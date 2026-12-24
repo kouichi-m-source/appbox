@@ -237,6 +237,7 @@ def load_user_skins():
                     hex_rgb(str(j.get(ck, dflt)))
                     col[ck] = str(j.get(ck, dflt))
                 except Exception:
+                    log_info("スキン %s の色 %s が読めません(標準の色を使います)" % (nm, ck))
                     col[ck] = dflt
             meta = dict(closed_box=_frac4(j.get("closed_box"), (0.1, 0.1, 0.9, 0.9)),
                         panel_inset=_frac4(j.get("panel_inset"), (0.15, 0.15, 0.15, 0.15)))

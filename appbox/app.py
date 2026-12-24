@@ -7,7 +7,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox, font as tkfont
 
 from .common import (
-    APP_NAME, APP_VERSION, CONFIG_PATH, DATA_DIR, HAS_DND, IS_WIN, LOG_PATH, TkinterDnD, _clamp,
+    APP_NAME, APP_VERSION, CONFIG_PATH, DATA_DIR, DND_ERROR, HAS_DND, IS_WIN, LOG_PATH, TkinterDnD, _clamp,
     _excepthook, entry_path, log_exc, log_info,
 )
 from .system import (
@@ -27,6 +27,8 @@ class App:
         log_info("起動 v%s / python %s / tkinterdnd2 %s / tkdnd %s" % (
             APP_VERSION, sys.version.split()[0], "あり" if HAS_DND else "なし",
             getattr(self.root, "TkdndVersion", None)))
+        if DND_ERROR:
+            log_info("tkinterdnd2 を読み込めません\n" + DND_ERROR)
         self.root.withdraw()
         self.root.title(APP_NAME)
         self.root.report_callback_exception = self._cb_exc
@@ -291,6 +293,7 @@ class App:
         try:
             import pystray
         except Exception:
+            log_exc("tray import")
             return
         try:
             im = app_icon_image(64)
@@ -357,7 +360,7 @@ class App:
             try:
                 self.tray.stop()
             except Exception:
-                pass
+                log_exc("tray stop")
         self.root.destroy()
 
     def run(self):

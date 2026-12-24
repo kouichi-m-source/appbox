@@ -6,7 +6,7 @@ import ctypes
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from .common import IS_WIN, LANCZOS, get_font, log_exc
+from .common import IS_WIN, LANCZOS, get_font, log_exc, log_exc_once
 
 
 # ---------------------------------------------------------------- アイコン取得
@@ -34,7 +34,7 @@ def placeholder_icon(name, size=128):
         tw, th = bb[2] - bb[0], bb[3] - bb[1]
         d.text(((size - tw) / 2 - bb[0], (size - th) / 2 - bb[1]), ch, font=f, fill=(255, 255, 255, 235))
     except Exception:
-        pass
+        log_exc_once("placeholder_icon text")
     return img
 
 
@@ -206,6 +206,7 @@ def image_thumb(path, size=128):
         out.alpha_composite(im, (fx + 3, fy + 3))
         return out
     except Exception:
+        log_exc("thumbnail: " + path)
         return None
 
 

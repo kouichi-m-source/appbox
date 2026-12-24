@@ -1,5 +1,6 @@
 """定数、保存先、ログ、色、フォント。"""
 import os
+import re
 import sys
 import time
 import traceback
@@ -10,7 +11,9 @@ from PIL import Image, ImageFont
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES
     HAS_DND = True
+    DND_ERROR = ""
 except Exception:
+    DND_ERROR = traceback.format_exc()          # ログの準備ができてから、起動時に書く
     TkinterDnD = None
     DND_FILES = None
     HAS_DND = False
@@ -84,32 +87,45 @@ DEFAULT_THEME = "夜の海"
 
 
 # ---------------------------------------------------------------- ログ
-def log_exc(prefix=""):
+def mask_user(text):
+    """ログにユーザー名が残らないように、ユーザーのフォルダを ~ に置き換える。"""
+    home = os.path.expanduser("~")
+    parts = [re.escape(p) for p in re.split(r"[\\/]+", home.rstrip("\\/"))]
+    if len(parts) > 1:                  # repr() で \ が2つになったパスも拾う
+        text = re.sub(r"[\\/]+".join(parts) + r"""(?=$|[\\/\s'"),:;\]])""", "~", text, flags=re.I)
+    # 短い名前(KOUICH~1 など)や、ほかのユーザーのフォルダ
+    return re.sub(r"""[A-Za-z]:[\\/]+Users[\\/]+[^\\/'"\r\n]+(?=[\\/])""", "~", text, flags=re.I)
+
+
+def _write_log(text):
     try:
         os.makedirs(DATA_DIR, exist_ok=True)
         with open(LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), prefix, traceback.format_exc()))
+            f.write("[%s]%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), mask_user(text)))
     except Exception:
         pass
+
+
+_logged_once = set()
+
+
+def log_exc_once(prefix):
+    """描画のたびに通る場所用。同じ内容は1回だけ書く。"""
+    if prefix not in _logged_once:
+        _logged_once.add(prefix)
+        log_exc(prefix)
+
+
+def log_exc(prefix=""):
+    _write_log(" %s\n%s" % (prefix, traceback.format_exc()))
 
 
 def log_info(msg):
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg))
-    except Exception:
-        pass
+    _write_log(" %s" % msg)
 
 
 def _excepthook(et, ev, tb):
-    try:
-        os.makedirs(DATA_DIR, exist_ok=True)
-        with open(LOG_PATH, "a", encoding="utf-8") as f:
-            f.write("[%s]\n%s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"),
-                                    "".join(traceback.format_exception(et, ev, tb))))
-    except Exception:
-        pass
+    _write_log("\n%s" % "".join(traceback.format_exception(et, ev, tb)))
 
 
 sys.excepthook = _excepthook
