@@ -164,7 +164,8 @@ def scenarios(app, root, stub, overrides, count, launch_mode):
 
 
 def snapshot(root_dir):
-    os.environ["APPBOX_DATA"] = tempfile.mkdtemp(prefix="appbox-panel-")
+    os.environ["APPCABINET_DATA"] = tempfile.mkdtemp(prefix="appcabinet-panel-")
+    os.environ["APPBOX_DATA"] = os.environ["APPCABINET_DATA"]    # 比較相手が改名前の場合
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from load_app import load_app
     app = load_app(os.path.abspath(root_dir))

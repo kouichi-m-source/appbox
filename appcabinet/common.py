@@ -7,6 +7,8 @@ import traceback
 
 from PIL import Image, ImageFont
 
+from . import migrate
+
 
 try:
     from tkinterdnd2 import TkinterDnD, DND_FILES
@@ -22,18 +24,14 @@ except Exception:
 IS_WIN = sys.platform == "win32"
 
 
-APP_NAME = "AppBox"
+APP_NAME = "AppCabinet"
 
 
 APP_VERSION = "1.3.0"
 
 
-if os.environ.get("APPBOX_DATA"):          # 環境変数で保存先を指定できる(README参照)
-    DATA_DIR = os.path.abspath(os.environ["APPBOX_DATA"])
-elif IS_WIN:
-    DATA_DIR = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
-else:
-    DATA_DIR = os.path.join(os.path.expanduser("~"), ".appbox")
+# 保存先。環境変数 APPCABINET_DATA で指定できる(README参照)
+DATA_DIR = migrate.data_dir(APP_NAME, "APPCABINET_DATA")
 
 
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
@@ -192,6 +190,6 @@ def _clamp(v, lo, hi, default):
 
 
 def entry_path():
-    """ソースから起動するときに使う app_box_launcher.pyw の場所。"""
+    """ソースから起動するときに使う app_cabinet_launcher.pyw の場所。"""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(root, "app_box_launcher.pyw")
+    return os.path.join(root, "app_cabinet_launcher.pyw")

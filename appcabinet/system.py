@@ -7,6 +7,7 @@ import ctypes
 import shutil
 from tkinter import messagebox
 
+from . import migrate
 from .common import APP_NAME, DATA_DIR, IS_WIN, entry_path, log_exc, log_info
 from .icons import display_name
 
@@ -136,6 +137,23 @@ def autostart_set(on):
                     pass
     except Exception:
         log_exc("autostart_set")
+
+
+def takeover_autostart():
+    """改名前の名前で自動起動を登録していたら、新しい名前へ登録し直す。"""
+    if not IS_WIN:
+        return
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_KEY, 0, winreg.KEY_SET_VALUE | winreg.KEY_QUERY_VALUE) as k:
+            try:
+                winreg.QueryValueEx(k, migrate.OLD_NAME)
+            except FileNotFoundError:
+                return
+            winreg.SetValueEx(k, APP_NAME, 0, winreg.REG_SZ, autostart_command())
+            winreg.DeleteValue(k, migrate.OLD_NAME)
+    except Exception:
+        log_exc("takeover_autostart")
 
 
 def parse_lnk_listing(text):
@@ -276,12 +294,30 @@ def install_dir():
 
 
 def install_exe_path():
-    return os.path.join(install_dir(), "AppBox.exe")
+    return os.path.join(install_dir(), "AppCabinet.exe")
 
 
 def start_menu_dir():
     return os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"),
                         "Microsoft", "Windows", "Start Menu", "Programs")
+
+
+def remove_old_install():
+    """新しい置き場所から動いているときに、改名前の置き場所のexeとショートカットを片付ける。"""
+    old_dir = os.path.join(os.path.dirname(install_dir()), migrate.OLD_NAME)
+    old_exe = os.path.join(old_dir, migrate.OLD_EXE)
+    try:
+        if os.path.isfile(old_exe):
+            os.remove(old_exe)
+        if os.path.isdir(old_dir) and not os.listdir(old_dir):
+            os.rmdir(old_dir)
+        old_lnk = os.path.join(start_menu_dir(), migrate.OLD_LNK)
+        if os.path.isfile(old_lnk):
+            os.remove(old_lnk)
+            if not os.path.isfile(os.path.join(start_menu_dir(), APP_NAME + ".lnk")):
+                make_shortcut(install_exe_path(), start_menu_dir())
+    except OSError:
+        log_exc("remove_old_install")
 
 
 def is_installed_here(exe=None):

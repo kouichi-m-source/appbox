@@ -249,9 +249,9 @@ class Box:
         m.add_command(label="専用フォルダを開く", command=self.open_folder)
         m.add_command(label="アプリを片付ける…", command=self.app.tidy_up)
         m.add_command(label="閉じる" if self.panel else "開く", command=self._toggle_panel)
-        m.add_command(label="AppBoxを終了", command=self.app.quit)
+        m.add_command(label="AppCabinetを終了", command=self.app.quit)
         m.add_separator()
-        m.add_command(label="AppBox v%s / ドロップ受け入れ: %s" % (APP_VERSION, "有効" if HAS_DND else "無効(pip install tkinterdnd2)"),
+        m.add_command(label="AppCabinet v%s / ドロップ受け入れ: %s" % (APP_VERSION, "有効" if HAS_DND else "無効(pip install tkinterdnd2)"),
                       state="disabled")
         self._popup(m, e.x_root, e.y_root)
 
