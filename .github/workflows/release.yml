@@ -43,7 +43,7 @@ jobs:
           --collect-all tkinterdnd2 --hidden-import pystray._win32
           --add-data "appbox/skins/bundled:appbox/skins/bundled"
           app_box_launcher.pyw
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: AppBox
           path: dist/AppBox.exe
